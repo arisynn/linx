@@ -58,7 +58,7 @@ class LinxTrackpadController(
     private var lastPoints = mutableMapOf<Int, TouchPoint>()
     private var lastTwoFingerDist: Float? = null
 
-    private var lastSingleTapTimeMs = 0L
+    private var lastSingleTapTimeMs = -10_000L
     private var isTapDragging = false
 
     companion object {
@@ -86,6 +86,7 @@ class LinxTrackpadController(
 
             if (mode == InputMode.TRACKPAD &&
                 points.size == 1 &&
+                lastSingleTapTimeMs >= 0L &&
                 (timeMs - lastSingleTapTimeMs) <= DOUBLE_TAP_WINDOW_MS
             ) {
                 isTapDragging = true
