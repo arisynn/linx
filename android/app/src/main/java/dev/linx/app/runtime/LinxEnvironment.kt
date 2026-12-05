@@ -101,6 +101,7 @@ class LinxEnvironment(context: Context) {
             "LINX_BIN=${privateBinDir.absolutePath}",
             "PATH=$path",
             "LANG=C.UTF-8",
+            "GLIBC_TUNABLES=glibc.pthread.rseq=0",
             "SSL_CERT_FILE=${rootfsDir.absolutePath}/etc/ssl/certs/ca-certificates.crt",
             "PS1=\\[\\e[1;36m\\]linx\\[\\e[0m\\]:\\[\\e[1;32m\\]\\w\\[\\e[0m\\]\\$ "
         )

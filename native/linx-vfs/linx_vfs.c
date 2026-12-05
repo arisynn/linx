@@ -132,6 +132,18 @@ int faccessat(int dirfd, const char* pathname, int mode, int flags) {
     return real_faccessat(dirfd, linx_translate_path(pathname, buf, sizeof(buf)), mode, flags);
 }
 
+int eaccess(const char* pathname, int mode) {
+    RESOLVE_NEXT(int, eaccess, (const char*, int));
+    char buf[PATH_MAX];
+    return real_eaccess(linx_translate_path(pathname, buf, sizeof(buf)), mode);
+}
+
+int euidaccess(const char* pathname, int mode) {
+    RESOLVE_NEXT(int, euidaccess, (const char*, int));
+    char buf[PATH_MAX];
+    return real_euidaccess(linx_translate_path(pathname, buf, sizeof(buf)), mode);
+}
+
 // --- Directory & filesystem mutations ---
 
 DIR* opendir(const char* name) {

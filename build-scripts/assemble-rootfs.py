@@ -8,6 +8,7 @@ linx-pkg, and linx-open pre-installed.
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -99,31 +100,90 @@ def load_repo_db(repo: str, work_dir: Path) -> tuple[dict, dict]:
 
     packages = {}
     provides = {}
+    dir_data: dict[str, dict] = {}
     with tarfile.open(db_file, "r:*") as tf:
         for member in tf.getmembers():
-            if not member.name.endswith("/desc"):
+            if not (member.name.endswith("/desc") or member.name.endswith("/depends")):
                 continue
             f = tf.extractfile(member)
             if not f:
                 continue
-            data = parse_desc(f.read().decode("utf-8", errors="replace"))
-            name = data.get("NAME", [""])[0]
-            filename = data.get("FILENAME", [""])[0]
-            if not name or not filename:
-                continue
-            deps = data.get("DEPENDS", [])
-            entry = {
-                "name": name,
-                "repo": repo,
-                "filename": filename,
-                "depends": deps,
-            }
-            packages[name] = entry
-            provides[name] = name
-            for prov in data.get("PROVIDES", []):
-                base = re.split(r"[><=]", prov)[0]
-                provides.setdefault(base, name)
+            pkg_dir = member.name.rsplit("/", 1)[0]
+            parsed = parse_desc(f.read().decode("utf-8", errors="replace"))
+            slot = dir_data.setdefault(pkg_dir, {})
+            for k, v in parsed.items():
+                slot.setdefault(k, []).extend(v)
+
+    for data in dir_data.values():
+        name = data.get("NAME", [""])[0]
+        filename = data.get("FILENAME", [""])[0]
+        if not name or not filename:
+            continue
+        deps = data.get("DEPENDS", [])
+        entry = {
+            "name": name,
+            "repo": repo,
+            "filename": filename,
+            "depends": deps,
+        }
+        packages[name] = entry
+        provides[name] = name
+        for prov in data.get("PROVIDES", []):
+            base = re.split(r"[><=]", prov)[0]
+            provides.setdefault(base, name)
     return packages, provides
+
+
+def patch_glibc_android_seccomp(rootfs: Path) -> None:
+    """
+    Patches AArch64 glibc syscalls blocked by Android seccomp-bpf (SIGSYS / signal 31)
+    to return -ENOSYS (-38), allowing 100% native zero-PRoot execution on Android 14-16.
+    """
+    def mov_x8(imm: int) -> bytes:
+        return struct.pack("<I", 0xD2800008 | (imm << 5))
+
+    def mov_w8(imm: int) -> bytes:
+        return struct.pack("<I", 0x52800008 | (imm << 5))
+
+    svc_0 = struct.pack("<I", 0xD4000001)
+    ret_enosys = struct.pack("<I", 0x928004A0)  # movn x0, #37 => x0 = -38 (-ENOSYS)
+
+    blocked = [
+        (99, "set_robust_list"),
+        (100, "get_robust_list"),
+        (293, "rseq"),
+        (435, "clone3"),
+    ]
+    targets = {}
+    for num, name in blocked:
+        targets[mov_x8(num)] = name
+        targets[mov_w8(num)] = name
+
+    for rel in ("usr/lib/libc.so.6", "usr/lib/ld-linux-aarch64.so.1"):
+        p = rootfs / rel
+        if not p.exists():
+            continue
+        data = bytearray(p.read_bytes())
+        patched = 0
+        i = 0
+        while True:
+            idx = data.find(svc_0, i)
+            if idx < 0:
+                break
+            if idx % 4 == 0:
+                for back in range(4, 68, 4):
+                    pos = idx - back
+                    if pos < 0:
+                        break
+                    ins = bytes(data[pos : pos + 4])
+                    if ins in targets:
+                        data[idx : idx + 4] = ret_enosys
+                        patched += 1
+                        print(f"[assemble] Patched {targets[ins]} in {rel} +0x{idx:x}")
+                        break
+            i = idx + 4
+        if patched:
+            p.write_bytes(data)
 
 
 def main() -> int:
@@ -263,6 +323,9 @@ def main() -> int:
             encoding="utf-8",
         )
 
+        # Patch glibc syscalls blocked by Android seccomp (zero-PRoot Android 14-16 support!)
+        patch_glibc_android_seccomp(rootfs)
+
         # Ensure TLS root CA bundle exists out-of-the-box for curl & linx-pkg
         host_ca = Path("/etc/ssl/certs/ca-certificates.crt")
         if host_ca.exists():
@@ -278,10 +341,10 @@ def main() -> int:
             if tp.is_dir():
                 shutil.rmtree(tp, ignore_errors=True)
 
-        # Pack cleanly as POSIX/USTAR tar.gz (directly extractable by Linx Android APK!)
+        # Pack cleanly with --hard-dereference (Android SELinux forbids link() hardlinks)
         print(f"[assemble] Packing {output_tar_gz} ...")
         subprocess.run(
-            ["tar", "--format=pax", "-czf", str(output_tar_gz), "-C", str(rootfs), "."],
+            ["tar", "--hard-dereference", "--format=pax", "-czf", str(output_tar_gz), "-C", str(rootfs), "."],
             check=True,
         )
 
