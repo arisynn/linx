@@ -1,6 +1,11 @@
 package dev.linx.app.nativebridge
 
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class LinxPtySession(
@@ -50,6 +55,9 @@ class LinxPtySession(
 
     private val running = AtomicBoolean(false)
     private var readerThread: Thread? = null
+    private val writeExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "LinxPtyWriter").apply { isDaemon = true }
+    }
 
     val isRunning: Boolean
         get() = running.get()
@@ -78,12 +86,25 @@ class LinxPtySession(
         running.set(true)
 
         readerThread = Thread({
-            val buf = ByteArray(4096)
+            val buf = ByteArray(8192)
+            val decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE)
+            val inBuf = ByteBuffer.allocate(8192 + 8)
+            val outBuf = CharBuffer.allocate(8192 + 8)
+
             while (running.get()) {
                 val n = nativeRead(masterFd, buf)
                 if (n > 0) {
-                    val chunk = String(buf, 0, n, StandardCharsets.UTF_8)
-                    onOutput(chunk)
+                    inBuf.put(buf, 0, n)
+                    inBuf.flip()
+                    outBuf.clear()
+                    decoder.decode(inBuf, outBuf, false)
+                    outBuf.flip()
+                    if (outBuf.hasRemaining()) {
+                        onOutput(outBuf.toString())
+                    }
+                    inBuf.compact()
                 } else {
                     break
                 }
@@ -99,18 +120,20 @@ class LinxPtySession(
     }
 
     fun write(text: String) {
-        val fd = masterFd
-        if (!running.get() || fd < 0) return
+        if (!running.get() || text.isEmpty()) return
         val bytes = text.toByteArray(StandardCharsets.UTF_8)
-        if (bytes.isNotEmpty()) {
-            nativeWrite(fd, bytes, bytes.size)
-        }
+        writeBytes(bytes)
     }
 
     fun writeBytes(bytes: ByteArray) {
-        val fd = masterFd
-        if (!running.get() || fd < 0 || bytes.isEmpty()) return
-        nativeWrite(fd, bytes, bytes.size)
+        if (!running.get() || bytes.isEmpty()) return
+        val copy = bytes.copyOf()
+        writeExecutor.execute {
+            val fd = masterFd
+            if (running.get() && fd >= 0) {
+                nativeWrite(fd, copy, copy.size)
+            }
+        }
     }
 
     fun resize(rows: Int, cols: Int) {

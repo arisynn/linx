@@ -42,6 +42,28 @@ pref("toolkit.telemetry.enabled", false);
 JSEOF
 fi
 
+# Auto-generate missing Linux desktop runtime caches once (Arch pacman post-install hooks)
+if [ ! -s /etc/machine-id ]; then
+    mkdir -p /etc /var/lib/dbus
+    printf '0123456789abcdef0123456789abcdef\n' > /etc/machine-id
+    cp /etc/machine-id /var/lib/dbus/machine-id 2>/dev/null || true
+fi
+CUR_UID="$(id -u 2>/dev/null || echo 1000)"
+CUR_GID="$(id -g 2>/dev/null || echo 1000)"
+if ! grep -q ":${CUR_UID}:" /etc/passwd 2>/dev/null; then
+    echo "linx:x:${CUR_UID}:${CUR_GID}:Linx User:/home/linx:/bin/bash" >> /etc/passwd 2>/dev/null || true
+fi
+if [ -d /usr/share/glib-2.0/schemas ] && [ ! -s /usr/share/glib-2.0/schemas/gschemas.compiled ]; then
+    glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true
+fi
+if command -v gdk-pixbuf-query-loaders >/dev/null 2>&1 && [ ! -s /usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache ]; then
+    gdk-pixbuf-query-loaders --update-cache 2>/dev/null || true
+fi
+if command -v fc-cache >/dev/null 2>&1 && [ ! -f "${XDG_CACHE_HOME}/fontconfig/.linx_ready" ]; then
+    mkdir -p "${XDG_CACHE_HOME}/fontconfig"
+    fc-cache -f 2>/dev/null && touch "${XDG_CACHE_HOME}/fontconfig/.linx_ready" || true
+fi
+
 # Start session D-Bus if installed and not running
 if command -v dbus-daemon >/dev/null 2>&1 && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
     export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/dbus.sock"

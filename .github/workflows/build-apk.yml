@@ -90,6 +90,15 @@ jobs:
             cat sha256sums.txt
           )
 
+      - name: Upload Release APK artifact (11 MB slim download)
+        uses: actions/upload-artifact@v4
+        with:
+          name: linx-release-apk
+          path: |
+            dist/Linx-release.apk
+            dist/sha256sums.txt
+          if-no-files-found: error
+
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:

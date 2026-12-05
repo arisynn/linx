@@ -160,6 +160,17 @@ pref("toolkit.telemetry.enabled", false);
 JSEOF
         echo "Firefox desktop configured. Launch it directly from Linx Home."
     fi
+    if [ ! -s "${ROOTFS}/etc/machine-id" ]; then
+        mkdir -p "${ROOTFS}/etc" "${ROOTFS}/var/lib/dbus"
+        printf '0123456789abcdef0123456789abcdef\n' > "${ROOTFS}/etc/machine-id"
+        cp "${ROOTFS}/etc/machine-id" "${ROOTFS}/var/lib/dbus/machine-id" 2>/dev/null || true
+    fi
+    if [ -d /usr/share/glib-2.0/schemas ] && command -v glib-compile-schemas >/dev/null 2>&1; then
+        glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true
+    fi
+    if command -v gdk-pixbuf-query-loaders >/dev/null 2>&1; then
+        gdk-pixbuf-query-loaders --update-cache 2>/dev/null || true
+    fi
 }
 
 cmd="${1:-help}"

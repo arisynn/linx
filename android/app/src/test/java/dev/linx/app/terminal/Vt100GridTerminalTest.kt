@@ -42,4 +42,18 @@ class Vt100GridTerminalTest {
         assertTrue(snap.scrollback.size >= 4)
         assertTrue(term.plainTextAll().contains("line-10"))
     }
+
+    @Test
+    fun tracksBracketedPasteAppCursorAndUrls() {
+        val term = Vt100GridTerminal(8, 60)
+        term.append("\u001B[?2004h\u001B[?1h")
+        term.append("\u001B[2;3;4mVisit https://github.com/arisynn/linx now!\u001B[0m")
+        val snap = term.snapshot()
+        assertTrue(snap.bracketedPaste)
+        assertTrue(snap.appCursorKeys)
+        assertTrue(snap.grid[0][0].dim)
+        assertTrue(snap.grid[0][0].italic)
+        assertTrue(snap.grid[0][0].underline)
+        assertEquals(listOf("https://github.com/arisynn/linx"), term.extractUrls())
+    }
 }

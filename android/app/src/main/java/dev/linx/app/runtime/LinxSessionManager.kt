@@ -1,6 +1,8 @@
 package dev.linx.app.runtime
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import dev.linx.app.nativebridge.LinxAudioBridge
 import dev.linx.app.nativebridge.LinxPtySession
 import dev.linx.app.terminal.Vt100GridTerminal
@@ -8,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Process-lifetime session holder so Terminal PTY, pkg installs, and background
@@ -17,6 +20,10 @@ object LinxSessionManager {
     val terminalGrid = Vt100GridTerminal(initialRows = 32, initialCols = 80)
 
     private var ptySession: LinxPtySession? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val publishScheduled = AtomicBoolean(false)
+    @Volatile
+    private var lastPublishMs: Long = 0L
 
     private val _terminalSnap = MutableStateFlow(terminalGrid.snapshot())
     val terminalSnap: StateFlow<Vt100GridTerminal.Snapshot> = _terminalSnap.asStateFlow()
@@ -26,6 +33,23 @@ object LinxSessionManager {
 
     private val _shellLabel = MutableStateFlow("sh")
     val shellLabel: StateFlow<String> = _shellLabel.asStateFlow()
+
+    private fun scheduleSnapshotPublish() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastPublishMs >= 16L) {
+            lastPublishMs = now
+            _terminalSnap.value = terminalGrid.snapshot()
+            return
+        }
+        if (publishScheduled.compareAndSet(false, true)) {
+            val delayMs = (16L - (now - lastPublishMs)).coerceIn(4L, 16L)
+            mainHandler.postDelayed({
+                publishScheduled.set(false)
+                lastPublishMs = android.os.SystemClock.uptimeMillis()
+                _terminalSnap.value = terminalGrid.snapshot()
+            }, delayMs)
+        }
+    }
 
     @Synchronized
     fun ensureStarted(context: Context, env: LinxEnvironment) {
@@ -51,7 +75,7 @@ object LinxSessionManager {
             onOutput = { chunk ->
                 if (ptySession !== session) return@LinxPtySession
                 terminalGrid.append(chunk)
-                _terminalSnap.value = terminalGrid.snapshot()
+                scheduleSnapshotPublish()
             },
             onExit = { code ->
                 if (ptySession !== session) return@LinxPtySession
@@ -87,6 +111,17 @@ object LinxSessionManager {
         ptySession?.write(text)
     }
 
+    fun pasteText(rawText: String) {
+        if (rawText.isEmpty()) return
+        val normalized = rawText.replace("\r\n", "\r").replace("\n", "\r")
+        val payload = if (_terminalSnap.value.bracketedPaste) {
+            "\u001B[200~$normalized\u001B[201~"
+        } else {
+            normalized
+        }
+        ptySession?.write(payload)
+    }
+
     fun writeRawBytes(bytes: ByteArray) {
         ptySession?.writeBytes(bytes)
     }
@@ -103,6 +138,8 @@ object LinxSessionManager {
     }
 
     fun copyAllText(): String = terminalGrid.plainTextAll()
+
+    fun extractUrls(): List<String> = terminalGrid.extractUrls()
 
     @Synchronized
     fun stopAll(context: Context) {

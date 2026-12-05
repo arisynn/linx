@@ -282,11 +282,13 @@ class MainActivity : ComponentActivity() {
                                 isRunning = shellRunning,
                                 shellLabel = shellLabel,
                                 onSendInput = { text -> LinxSessionManager.writeInput(text) },
+                                onPasteText = { text -> LinxSessionManager.pasteText(text) },
                                 onSendRawBytes = { bytes -> LinxSessionManager.writeRawBytes(bytes) },
                                 onResize = { r, c -> LinxSessionManager.resize(r, c) },
                                 onClear = { LinxSessionManager.clearTerminal() },
                                 onRestart = { LinxSessionManager.startOrRestartShell(applicationContext, linxEnv) },
-                                onCopyAll = { LinxSessionManager.copyAllText() }
+                                onCopyAll = { LinxSessionManager.copyAllText() },
+                                onExtractUrls = { LinxSessionManager.extractUrls() }
                             )
                             2 -> DiagnosticsScreen(
                                 probe = probeReport,

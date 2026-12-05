@@ -16,7 +16,10 @@ class Vt100GridTerminal(
         var fg: Int = DEFAULT_FG,
         var bg: Int = DEFAULT_BG,
         var bold: Boolean = false,
-        var inverse: Boolean = false
+        var inverse: Boolean = false,
+        var dim: Boolean = false,
+        var italic: Boolean = false,
+        var underline: Boolean = false
     ) {
         fun reset(fgColor: Int = DEFAULT_FG, bgColor: Int = DEFAULT_BG) {
             ch = ' '
@@ -24,6 +27,9 @@ class Vt100GridTerminal(
             bg = bgColor
             bold = false
             inverse = false
+            dim = false
+            italic = false
+            underline = false
         }
 
         fun copyFrom(other: Cell) {
@@ -32,6 +38,9 @@ class Vt100GridTerminal(
             bg = other.bg
             bold = other.bold
             inverse = other.inverse
+            dim = other.dim
+            italic = other.italic
+            underline = other.underline
         }
     }
 
@@ -44,6 +53,8 @@ class Vt100GridTerminal(
         val cursorCol: Int,
         val cursorVisible: Boolean,
         val inAltScreen: Boolean,
+        val bracketedPaste: Boolean = false,
+        val appCursorKeys: Boolean = false,
         val revision: Long
     )
 
@@ -67,12 +78,17 @@ class Vt100GridTerminal(
     private var scrollBottom = rows - 1
     private var cursorVisible = true
     private var inAltScreen = false
+    private var bracketedPaste = false
+    private var appCursorKeys = false
     private var pendingWrap = false
 
     private var curFg: Int = DEFAULT_FG
     private var curBg: Int = DEFAULT_BG
     private var curBold: Boolean = false
     private var curInverse: Boolean = false
+    private var curDim: Boolean = false
+    private var curItalic: Boolean = false
+    private var curUnderline: Boolean = false
 
     private enum class ParseState { NORMAL, ESC, CSI, OSC, CHARSET }
     private var state = ParseState.NORMAL
@@ -82,6 +98,8 @@ class Vt100GridTerminal(
     @Synchronized
     fun reset() {
         inAltScreen = false
+        bracketedPaste = false
+        appCursorKeys = false
         savedMainScreen = null
         scrollback.clear()
         screen = createGrid(rows, cols)
@@ -141,15 +159,11 @@ class Vt100GridTerminal(
         val gridCopy = Array(rows) { y ->
             Array(cols) { x ->
                 val c = screen[y][x]
-                Cell(c.ch, c.fg, c.bg, c.bold, c.inverse)
+                Cell(c.ch, c.fg, c.bg, c.bold, c.inverse, c.dim, c.italic, c.underline)
             }
         }
-        val sbCopy = scrollback.map { line ->
-            Array(line.size) { x ->
-                val c = line[x]
-                Cell(c.ch, c.fg, c.bg, c.bold, c.inverse)
-            }
-        }
+        // Archived scrollback lines are immutable once pushed, so shallow list copy avoids 160k+ Cell allocations per frame!
+        val sbCopy = ArrayList<Array<Cell>>(scrollback)
         return Snapshot(
             rows = rows,
             cols = cols,
@@ -159,8 +173,17 @@ class Vt100GridTerminal(
             cursorCol = cursorCol,
             cursorVisible = cursorVisible,
             inAltScreen = inAltScreen,
+            bracketedPaste = bracketedPaste,
+            appCursorKeys = appCursorKeys,
             revision = revision
         )
+    }
+
+    @Synchronized
+    fun extractUrls(): List<String> {
+        val text = plainTextAll()
+        val regex = Regex("""https?://[^\s"'<>)\]]+""")
+        return regex.findAll(text).map { it.value.trimEnd('.', ',', ';', ':') }.distinct().toList()
     }
 
     @Synchronized
@@ -379,7 +402,9 @@ class Vt100GridTerminal(
 
     private fun setPrivateMode(mode: Int, enabled: Boolean) {
         when (mode) {
+            1 -> appCursorKeys = enabled
             25 -> cursorVisible = enabled
+            2004 -> bracketedPaste = enabled
             47, 1047, 1049 -> {
                 if (enabled && !inAltScreen) {
                     savedMainScreen = screen
@@ -418,6 +443,9 @@ class Vt100GridTerminal(
         cell.bg = curBg
         cell.bold = curBold
         cell.inverse = curInverse
+        cell.dim = curDim
+        cell.italic = curItalic
+        cell.underline = curUnderline
 
         if (cursorCol >= cols - 1) {
             pendingWrap = true
@@ -441,7 +469,7 @@ class Vt100GridTerminal(
             for (i in 0 until n) {
                 val archived = Array(cols) { x ->
                     val c = screen[top + i][x]
-                    Cell(c.ch, c.fg, c.bg, c.bold, c.inverse)
+                    Cell(c.ch, c.fg, c.bg, c.bold, c.inverse, c.dim, c.italic, c.underline)
                 }
                 scrollback.addLast(archived)
                 while (scrollback.size > maxScrollback) scrollback.removeFirst()
@@ -521,6 +549,9 @@ class Vt100GridTerminal(
         curBg = DEFAULT_BG
         curBold = false
         curInverse = false
+        curDim = false
+        curItalic = false
+        curUnderline = false
     }
 
     private fun applySgr(codes: List<Int>) {
@@ -533,8 +564,16 @@ class Vt100GridTerminal(
             when (val c = codes[i]) {
                 0 -> resetAttrs()
                 1 -> curBold = true
+                2 -> curDim = true
+                3 -> curItalic = true
+                4 -> curUnderline = true
                 7 -> curInverse = true
-                22 -> curBold = false
+                22 -> {
+                    curBold = false
+                    curDim = false
+                }
+                23 -> curItalic = false
+                24 -> curUnderline = false
                 27 -> curInverse = false
                 39 -> curFg = DEFAULT_FG
                 49 -> curBg = DEFAULT_BG
