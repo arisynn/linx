@@ -104,6 +104,9 @@ class LinxSurfaceActivity : ComponentActivity() {
     companion object {
         const val EXTRA_APP_ID = "app_id"
         const val EXTRA_APP_NAME = "app_name"
+        const val EXTRA_EXEC_CMD = "exec_cmd"
+        const val EXTRA_PROFILE_W = "profile_w"
+        const val EXTRA_PROFILE_H = "profile_h"
         const val EXTRA_SENSITIVITY = "sensitivity"
         const val EXTRA_NATURAL_SCROLL = "natural_scroll"
     }
@@ -113,12 +116,26 @@ class LinxSurfaceActivity : ComponentActivity() {
         enableImmersiveFullscreen()
 
         val env = LinxEnvironment(applicationContext).apply { ensureDirectories() }
-        val appName = intent.getStringExtra(EXTRA_APP_NAME) ?: "Linx Surface"
+        val appName = intent.getStringExtra(EXTRA_APP_NAME) ?: "Display"
+        val execCmd = intent.getStringExtra(EXTRA_EXEC_CMD) ?: ""
+        val profileW = intent.getIntExtra(EXTRA_PROFILE_W, 1280)
+        val profileH = intent.getIntExtra(EXTRA_PROFILE_H, 720)
         val sensitivity = intent.getFloatExtra(EXTRA_SENSITIVITY, 1.35f)
         val naturalScroll = intent.getBooleanExtra(EXTRA_NATURAL_SCROLL, true)
         val fbPath = File(env.tmpDir, "fb/Xvfb_screen0").absolutePath
         val inputSockPath = File(env.tmpDir, "linx_input.sock").absolutePath
         val windowsFile = File(env.tmpDir, "linx_windows.txt")
+
+        // Auto-start embedded X11 + target Linux app if installed
+        if (env.isRootfsInstalled() && env.isX11Installed()) {
+            val launchScript = buildString {
+                append("if [ ! -f \"\${LINX_HOME}/tmp/fb/Xvfb_screen0\" ]; then linx-x11-start $profileW $profileH; sleep 0.6; fi;")
+                if (execCmd.isNotBlank() && !execCmd.startsWith("builtin:")) {
+                    append(" DISPLAY=:0 nohup $execCmd >/tmp/linx_app.log 2>&1 &")
+                }
+            }
+            env.runLinuxCommandAsync(launchScript)
+        }
 
         setContent {
             LinxTheme {
@@ -190,12 +207,22 @@ private fun LinxSurfaceScreen(
     var scrollOffsetY by remember { mutableFloatStateOf(0f) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var isDragging by remember { mutableStateOf(false) }
-    var lastEventLabel by remember { mutableStateOf("Trackpad siap • Tahan 1f + ketuk = Klik Kanan • 2f scroll/pinch") }
+    var lastEventLabel by remember { mutableStateOf("Trackpad · Hold + Tap for Right Click · 2-Finger Scroll") }
     var contextMenuPos by remember { mutableStateOf<Offset?>(null) }
     var showAppSwitcher by remember { mutableStateOf(false) }
     var showImeField by remember { mutableStateOf(false) }
     var imeText by remember { mutableStateOf("") }
     var x11Windows by remember { mutableStateOf<List<X11WindowInfo>>(emptyList()) }
+    var hudActive by remember { mutableStateOf(true) }
+    var hudInteractionTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(hudInteractionTick, showAppSwitcher, showImeField, x11Active) {
+        hudActive = true
+        if (x11Active && !showAppSwitcher && !showImeField) {
+            delay(3200L)
+            hudActive = false
+        }
+    }
 
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -615,14 +642,16 @@ private fun LinxSurfaceScreen(
             }
         }
 
-        // Sleek Floating Control Pill
+        // Sleek Auto-Fade Floating Control Pill
+        val pillAlpha = if (hudActive) 0.92f else 0.28f
         Surface(
             shape = RoundedCornerShape(999.dp),
-            color = LinxColors.Surface.copy(alpha = 0.90f),
-            border = BorderStroke(1.dp, LinxColors.Border),
+            color = LinxColors.Surface.copy(alpha = pillAlpha),
+            border = BorderStroke(0.8.dp, LinxColors.Border.copy(alpha = pillAlpha)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 18.dp)
+                .clickable { hudInteractionTick++ }
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -634,15 +663,18 @@ private fun LinxSurfaceScreen(
                     label = if (inputMode == InputMode.TRACKPAD) "Trackpad" else "Touch",
                     highlighted = true
                 ) {
+                    hudInteractionTick++
                     inputMode = if (inputMode == InputMode.TRACKPAD) InputMode.DIRECT_TOUCH else InputMode.TRACKPAD
                     controller.mode = inputMode
-                    lastEventLabel = "Mode -> ${inputMode.name}"
+                    lastEventLabel = if (inputMode == InputMode.TRACKPAD) "Trackpad" else "Direct Touch"
                 }
-                PillAction(icon = Icons.Rounded.Keyboard, label = "IME", highlighted = showImeField) {
+                PillAction(icon = Icons.Rounded.Keyboard, label = "Keys", highlighted = showImeField) {
+                    hudInteractionTick++
                     showImeField = !showImeField
                     if (!showImeField) keyboardController?.hide()
                 }
                 PillAction(icon = Icons.Rounded.Apps, label = "Apps", highlighted = showAppSwitcher) {
+                    hudInteractionTick++
                     showAppSwitcher = !showAppSwitcher
                 }
                 PillAction(icon = Icons.Rounded.Home, label = "Home") {

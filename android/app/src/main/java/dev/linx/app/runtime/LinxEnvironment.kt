@@ -10,9 +10,9 @@ enum class PerformanceProfile(
     val targetFps: Int,
     val summary: String
 ) {
-    ECO("Eco", 960, 540, 30, "540p • 30 FPS • Hemat daya & adem"),
-    BALANCED("Balanced", 1280, 720, 60, "720p • 60 FPS • Seimbang harian"),
-    PERFORMANCE("Performance", 1920, 1080, 60, "1080p • 60 FPS • Tajam penuh")
+    ECO("Eco", 960, 540, 30, "540p · 30 Hz"),
+    BALANCED("Balanced", 1280, 720, 60, "720p · 60 Hz"),
+    PERFORMANCE("Performance", 1920, 1080, 60, "1080p · 60 Hz")
 }
 
 data class LinxAppEntry(
@@ -55,30 +55,29 @@ class LinxEnvironment(context: Context) {
     }
 
     fun isRootfsInstalled(): Boolean {
-        val ldSo = resolveLdLoader()
-        val bash = resolveBashBinary()
-        return ldSo != null && bash != null
+        return resolveLdLoader() != null && resolveBashBinary() != null
+    }
+
+    fun isX11Installed(): Boolean {
+        return File(rootfsDir, "usr/bin/Xvfb").exists() && File(rootfsDir, "usr/bin/linx-wm").exists()
     }
 
     fun isFirefoxInstalled(): Boolean {
-        val ff = File(rootfsDir, "usr/bin/firefox")
-        return ff.exists()
+        return File(rootfsDir, "usr/bin/firefox").exists()
     }
 
-    private fun resolveLdLoader(): File? {
-        val candidates = listOf(
+    fun resolveLdLoader(): File? {
+        return listOf(
             File(rootfsDir, "usr/lib/ld-linux-aarch64.so.1"),
             File(rootfsDir, "lib/ld-linux-aarch64.so.1")
-        )
-        return candidates.firstOrNull { it.exists() }
+        ).firstOrNull { it.exists() }
     }
 
-    private fun resolveBashBinary(): File? {
-        val candidates = listOf(
+    fun resolveBashBinary(): File? {
+        return listOf(
             File(rootfsDir, "usr/bin/bash"),
             File(rootfsDir, "bin/bash")
-        )
-        return candidates.firstOrNull { it.exists() }
+        ).firstOrNull { it.exists() }
     }
 
     fun buildShellEnvironment(): Array<String> {
@@ -99,9 +98,16 @@ class LinxEnvironment(context: Context) {
             "LINX_HOME=${filesDir.absolutePath}",
             "LINX_ROOTFS=${rootfsDir.absolutePath}",
             "LINX_BIN=${privateBinDir.absolutePath}",
+            "LINX_AUDIO_SOCK=${File(tmpDir, "linx_audio.sock").absolutePath}",
+            "DISPLAY=:0",
             "PATH=$path",
             "LANG=C.UTF-8",
             "GLIBC_TUNABLES=glibc.pthread.rseq=0",
+            "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            "GALLIUM_DRIVER=zink",
+            "LIBGL_ALWAYS_SOFTWARE=0",
+            "TU_DEBUG=noconform",
             "SSL_CERT_FILE=${rootfsDir.absolutePath}/etc/ssl/certs/ca-certificates.crt",
             "PS1=\\[\\e[1;36m\\]linx\\[\\e[0m\\]:\\[\\e[1;32m\\]\\w\\[\\e[0m\\]\\$ "
         )
@@ -122,9 +128,10 @@ class LinxEnvironment(context: Context) {
         val ldSo = resolveLdLoader()
         val bash = resolveBashBinary()
         if (ldSo != null && bash != null) {
-            val vfsLib = File(rootfsDir, "usr/lib/liblinx_vfs.so")
-            val shmemLib = File(rootfsDir, "usr/lib/libandroid-shmem.so")
-            val preloads = listOf(vfsLib, shmemLib).filter { it.exists() }.joinToString(":") { it.absolutePath }
+            val preloads = listOf(
+                File(rootfsDir, "usr/lib/liblinx_vfs.so"),
+                File(rootfsDir, "usr/lib/libandroid-shmem.so")
+            ).filter { it.exists() }.joinToString(":") { it.absolutePath }
             val args = mutableListOf(
                 ldSo.absolutePath,
                 "--argv0",
@@ -143,13 +150,50 @@ class LinxEnvironment(context: Context) {
         return "/system/bin/sh" to arrayOf("/system/bin/sh", "-i")
     }
 
+    /**
+     * Launches a command inside the Linx Linux environment (e.g. starting X11 + Firefox).
+     */
+    fun runLinuxCommandAsync(script: String): Process? {
+        val ldSo = resolveLdLoader() ?: return null
+        val bash = resolveBashBinary() ?: return null
+        val preloads = listOf(
+            File(rootfsDir, "usr/lib/liblinx_vfs.so"),
+            File(rootfsDir, "usr/lib/libandroid-shmem.so")
+        ).filter { it.exists() }.joinToString(":") { it.absolutePath }
+
+        val cmd = mutableListOf(
+            ldSo.absolutePath,
+            "--library-path",
+            "${rootfsDir.absolutePath}/usr/lib:${rootfsDir.absolutePath}/lib"
+        )
+        if (preloads.isNotEmpty()) {
+            cmd.add("--preload")
+            cmd.add(preloads)
+        }
+        cmd.add(bash.absolutePath)
+        cmd.add("-c")
+        cmd.add(script)
+
+        val pb = ProcessBuilder(cmd)
+        val envMap = pb.environment()
+        envMap.clear()
+        for (entry in buildShellEnvironment()) {
+            val eq = entry.indexOf('=')
+            if (eq > 0) envMap[entry.substring(0, eq)] = entry.substring(eq + 1)
+        }
+        val homeInRoot = File(rootfsDir, "home/linx").apply { mkdirs() }
+        pb.directory(homeInRoot)
+        pb.redirectErrorStream(true)
+        return runCatching { pb.start() }.getOrNull()
+    }
+
     fun discoverApps(): List<LinxAppEntry> {
         val apps = mutableListOf(
             LinxAppEntry(
                 id = "firefox",
                 name = "Firefox",
-                subtitle = if (isFirefoxInstalled()) "Linux Desktop ARM64 • GPU" else "Menunggu bundle M4",
-                execCommand = "/usr/bin/firefox",
+                subtitle = if (isFirefoxInstalled()) "Browser" else "Tap to install",
+                execCommand = "/usr/bin/linx-firefox",
                 isBuiltIn = true,
                 isInstalled = isFirefoxInstalled(),
                 iconType = AppIconType.FIREFOX
@@ -157,24 +201,23 @@ class LinxEnvironment(context: Context) {
             LinxAppEntry(
                 id = "terminal",
                 name = "Terminal",
-                subtitle = if (isRootfsInstalled()) "Arch ARM64 glibc • Zero PRoot" else "Linx Native PTY Shell",
+                subtitle = "Shell",
                 execCommand = "builtin:terminal",
                 isBuiltIn = true,
                 isInstalled = true,
                 iconType = AppIconType.TERMINAL
             ),
             LinxAppEntry(
-                id = "trackpad_lab",
-                name = "Surface & Trackpad",
-                subtitle = "Uji trackpad laptop & App Switcher",
-                execCommand = "builtin:surface_lab",
+                id = "display",
+                name = "Display",
+                subtitle = if (isX11Installed()) "Active" else "Surface",
+                execCommand = "builtin:surface",
                 isBuiltIn = true,
                 isInstalled = true,
                 iconType = AppIconType.TRACKPAD_LAB
             )
         )
 
-        // Discover user-installed Linux GUI apps from $LINX_ROOTFS/usr/share/applications/*.desktop
         val desktopDir = File(rootfsDir, "usr/share/applications")
         if (desktopDir.isDirectory) {
             desktopDir.listFiles { f -> f.extension == "desktop" }?.sortedBy { it.name }?.forEach { file ->
@@ -211,7 +254,7 @@ class LinxEnvironment(context: Context) {
         return LinxAppEntry(
             id = id,
             name = name!!,
-            subtitle = "Linux ARM64 App",
+            subtitle = "App",
             execCommand = exec!!,
             isBuiltIn = false,
             isInstalled = true,

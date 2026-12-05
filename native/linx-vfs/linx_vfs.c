@@ -144,6 +144,22 @@ int euidaccess(const char* pathname, int mode) {
     return real_euidaccess(linx_translate_path(pathname, buf, sizeof(buf)), mode);
 }
 
+// --- dlopen() redirection (Vulkan ICDs, Mesa DRI/Zink, GTK3 modules, Firefox libxul) ---
+
+void* dlopen(const char* filename, int flags) {
+    RESOLVE_NEXT(void*, dlopen, (const char*, int));
+    if (!filename || filename[0] != '/') {
+        return real_dlopen(filename, flags);
+    }
+    char buf[PATH_MAX];
+    const char* translated = linx_translate_path(filename, buf, sizeof(buf));
+    void* handle = real_dlopen(translated, flags);
+    if (!handle && translated != filename) {
+        return real_dlopen(filename, flags);
+    }
+    return handle;
+}
+
 // --- Directory & filesystem mutations ---
 
 DIR* opendir(const char* name) {

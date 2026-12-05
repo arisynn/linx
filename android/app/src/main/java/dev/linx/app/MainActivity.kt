@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -32,9 +32,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.sp
 import dev.linx.app.nativebridge.HardwareProbeReport
+import dev.linx.app.nativebridge.LinxAudioBridge
 import dev.linx.app.nativebridge.LinxProbeBridge
 import dev.linx.app.nativebridge.LinxPtySession
 import dev.linx.app.runtime.AppIconType
+import dev.linx.app.runtime.InstallResult
 import dev.linx.app.runtime.LinxAppEntry
 import dev.linx.app.runtime.LinxEnvironment
 import dev.linx.app.runtime.PerformanceProfile
@@ -47,10 +49,13 @@ import dev.linx.app.ui.TerminalScreen
 import dev.linx.app.ui.theme.LinxColors
 import dev.linx.app.ui.theme.LinxTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
@@ -69,6 +74,10 @@ class MainActivity : ComponentActivity() {
         linxEnv = LinxEnvironment(applicationContext).apply { ensureDirectories() }
         handleIntentTab(intent)
 
+        // Start native AAudio low-latency bridge on private Unix socket
+        val audioSock = File(linxEnv.tmpDir, "linx_audio.sock").absolutePath
+        LinxAudioBridge.nativeStartAudioServer(audioSock)
+
         setContent {
             LinxTheme {
                 val scope = rememberCoroutineScope()
@@ -82,8 +91,9 @@ class MainActivity : ComponentActivity() {
 
                 var terminalSnap by remember { mutableStateOf(terminalGrid.snapshot()) }
                 var shellRunning by remember { mutableStateOf(false) }
-                var shellLabel by remember { mutableStateOf("Linx Native PTY") }
+                var shellLabel by remember { mutableStateOf("shell") }
                 var rootfsInstalled by remember { mutableStateOf(linxEnv.isRootfsInstalled()) }
+                var audioActive by remember { mutableStateOf(LinxAudioBridge.nativeIsRunning()) }
                 var installStatusText by remember { mutableStateOf("") }
                 var isInstallingBundle by remember { mutableStateOf(false) }
 
@@ -94,6 +104,7 @@ class MainActivity : ComponentActivity() {
                         }
                         probeReport = report
                         rootfsInstalled = linxEnv.isRootfsInstalled()
+                        audioActive = LinxAudioBridge.nativeIsRunning()
                         apps = linxEnv.discoverApps()
                     }
                 }
@@ -102,16 +113,9 @@ class MainActivity : ComponentActivity() {
                     ptySession?.stop()
                     terminalGrid.reset()
                     rootfsInstalled = linxEnv.isRootfsInstalled()
-                    val banner = buildString {
-                        append("\u001B[1;36m=== LINX FULL-TUI TERMINAL (Zero-PRoot PTY) ===\u001B[0m\r\n")
-                        append("\u001B[32mRootFS:\u001B[0m ${if (rootfsInstalled) "Arch ARM64 glibc + liblinx_vfs.so (Active)" else "Slim Core (/system/bin/sh)"}\r\n")
-                        append("\u001B[90mKetuk layar untuk mengetik langsung (mendukung agy, nano, htop, bash).\u001B[0m\r\n\r\n")
-                    }
-                    terminalGrid.append(banner)
-                    terminalSnap = terminalGrid.snapshot()
 
                     val (cmd, args) = linxEnv.resolveShellCommand()
-                    shellLabel = if (rootfsInstalled) "Arch ARM64 bash" else "Linx PTY"
+                    shellLabel = if (rootfsInstalled) "bash" else "sh"
 
                     lateinit var session: LinxPtySession
                     session = LinxPtySession(
@@ -123,7 +127,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onExit = { code ->
                             if (ptySession !== session) return@LinxPtySession
-                            terminalGrid.append("\r\n\u001B[33m[Process exited with code $code]\u001B[0m\r\n")
+                            terminalGrid.append("\r\n\u001B[33m[Exited: $code]\u001B[0m\r\n")
                             val snap = terminalGrid.snapshot()
                             runOnUiThread {
                                 shellRunning = false
@@ -134,7 +138,7 @@ class MainActivity : ComponentActivity() {
                     )
                     ptySession = session
                     val cwdDir = if (rootfsInstalled) {
-                        java.io.File(linxEnv.rootfsDir, "home/linx").apply { mkdirs() }.absolutePath
+                        File(linxEnv.rootfsDir, "home/linx").apply { mkdirs() }.absolutePath
                     } else {
                         linxEnv.homeDir.absolutePath
                     }
@@ -153,11 +157,39 @@ class MainActivity : ComponentActivity() {
                             RunningLinxApp(
                                 id = "terminal",
                                 name = "Terminal",
-                                statusText = "PTY pid ${session.pid}",
+                                statusText = shellLabel,
                                 iconType = AppIconType.TERMINAL
                             )
                         )
                     }
+                }
+
+                fun launchSurface(app: LinxAppEntry, extraUrl: String? = null) {
+                    if (runningApps.none { it.id == app.id }) {
+                        runningApps.add(
+                            RunningLinxApp(
+                                id = app.id,
+                                name = app.name,
+                                statusText = profile.label,
+                                iconType = app.iconType
+                            )
+                        )
+                    }
+                    val cmd = if (!extraUrl.isNullOrBlank() && app.id == "firefox") {
+                        "${app.execCommand} --new-tab '$extraUrl'"
+                    } else {
+                        app.execCommand
+                    }
+                    val surfaceIntent = Intent(this@MainActivity, LinxSurfaceActivity::class.java).apply {
+                        putExtra(LinxSurfaceActivity.EXTRA_APP_ID, app.id)
+                        putExtra(LinxSurfaceActivity.EXTRA_APP_NAME, app.name)
+                        putExtra(LinxSurfaceActivity.EXTRA_EXEC_CMD, cmd)
+                        putExtra(LinxSurfaceActivity.EXTRA_PROFILE_W, profile.width)
+                        putExtra(LinxSurfaceActivity.EXTRA_PROFILE_H, profile.height)
+                        putExtra(LinxSurfaceActivity.EXTRA_SENSITIVITY, sensitivity)
+                        putExtra(LinxSurfaceActivity.EXTRA_NATURAL_SCROLL, naturalScroll)
+                    }
+                    startActivity(surfaceIntent)
                 }
 
                 val bundlePicker = rememberLauncherForActivityResult(
@@ -166,21 +198,21 @@ class MainActivity : ComponentActivity() {
                     if (uri == null) return@rememberLauncherForActivityResult
                     scope.launch {
                         isInstallingBundle = true
-                        installStatusText = "Membuka arsip .tar.gz..."
+                        installStatusText = "Extracting package..."
                         val result = withContext(Dispatchers.IO) {
                             contentResolver.openInputStream(uri)?.use { stream ->
                                 RuntimeInstaller.extractTarGz(stream, linxEnv.rootfsDir) { prog ->
                                     runOnUiThread {
-                                        installStatusText = "Ekstrak ${prog.entriesExtracted} file: ${prog.currentEntry}"
+                                        installStatusText = "${prog.entriesExtracted} files · ${prog.currentEntry}"
                                     }
                                 }
-                            } ?: dev.linx.app.runtime.InstallResult(false, 0, "", "Gagal membuka stream file.")
+                            } ?: InstallResult(false, 0, "", "Unable to open selected file.")
                         }
                         isInstallingBundle = false
                         rootfsInstalled = linxEnv.isRootfsInstalled()
                         apps = linxEnv.discoverApps()
                         installStatusText = if (result.success) {
-                            "SUKSES (${result.entriesExtracted} file) • SHA256: ${result.sha256Hex.take(16)}..."
+                            "Installed (${result.entriesExtracted} files)"
                         } else {
                             result.message
                         }
@@ -190,29 +222,22 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                fun launchSurface(app: LinxAppEntry) {
-                    if (runningApps.none { it.id == app.id }) {
-                        runningApps.add(
-                            RunningLinxApp(
-                                id = app.id,
-                                name = app.name,
-                                statusText = "${profile.label} • Trackpad",
-                                iconType = app.iconType
-                            )
-                        )
-                    }
-                    val surfaceIntent = Intent(this@MainActivity, LinxSurfaceActivity::class.java).apply {
-                        putExtra(LinxSurfaceActivity.EXTRA_APP_ID, app.id)
-                        putExtra(LinxSurfaceActivity.EXTRA_APP_NAME, app.name)
-                        putExtra(LinxSurfaceActivity.EXTRA_SENSITIVITY, sensitivity)
-                        putExtra(LinxSurfaceActivity.EXTRA_NATURAL_SCROLL, naturalScroll)
-                    }
-                    startActivity(surfaceIntent)
-                }
-
+                // Watch inter-app URL handoff queue (xdg-open / linx-open -> Firefox fullscreen!)
                 LaunchedEffect(Unit) {
                     refreshProbe()
                     startOrRestartShell()
+                    val handoffFile = File(linxEnv.tmpDir, "linx_handoff_url.txt")
+                    while (isActive) {
+                        if (handoffFile.exists()) {
+                            val url = runCatching { handoffFile.readText().trim() }.getOrDefault("")
+                            handoffFile.delete()
+                            if (url.isNotEmpty() && linxEnv.isFirefoxInstalled()) {
+                                val ff = apps.firstOrNull { it.id == "firefox" }
+                                if (ff != null) launchSurface(ff, extraUrl = url)
+                            }
+                        }
+                        delay(450L)
+                    }
                 }
 
                 Scaffold(
@@ -224,13 +249,16 @@ class MainActivity : ComponentActivity() {
                                 selectedTextColor = LinxColors.Cyan,
                                 unselectedIconColor = LinxColors.TextSecondary,
                                 unselectedTextColor = LinxColors.TextSecondary,
-                                indicatorColor = LinxColors.Cyan.copy(alpha = 0.14f)
+                                indicatorColor = LinxColors.Cyan.copy(alpha = 0.12f)
                             )
                             NavigationBarItem(
                                 selected = selectedTab == 0,
-                                onClick = { selectedTab = 0 },
-                                icon = { Icon(Icons.Rounded.Apps, contentDescription = "Home") },
-                                label = { Text("Home", fontSize = 11.sp) },
+                                onClick = {
+                                    selectedTab = 0
+                                    apps = linxEnv.discoverApps()
+                                },
+                                icon = { Icon(Icons.Rounded.Apps, contentDescription = "Apps") },
+                                label = { Text("Apps", fontSize = 11.sp) },
                                 colors = navColors
                             )
                             NavigationBarItem(
@@ -243,8 +271,8 @@ class MainActivity : ComponentActivity() {
                             NavigationBarItem(
                                 selected = selectedTab == 2,
                                 onClick = { selectedTab = 2 },
-                                icon = { Icon(Icons.Rounded.Memory, contentDescription = "Diagnostics") },
-                                label = { Text("Diagnostics", fontSize = 11.sp) },
+                                icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
+                                label = { Text("Settings", fontSize = 11.sp) },
                                 colors = navColors
                             )
                         }
@@ -263,10 +291,14 @@ class MainActivity : ComponentActivity() {
                                 profile = profile,
                                 rootfsInstalled = rootfsInstalled,
                                 onLaunchApp = { app ->
-                                    if (app.id == "terminal") {
-                                        selectedTab = 1
-                                    } else {
-                                        launchSurface(app)
+                                    when {
+                                        app.id == "terminal" -> selectedTab = 1
+                                        app.id == "firefox" && !app.isInstalled && rootfsInstalled -> {
+                                            selectedTab = 1
+                                            ptySession?.write("pkg install firefox\r")
+                                        }
+                                        app.id == "firefox" && !rootfsInstalled -> selectedTab = 2
+                                        else -> launchSurface(app)
                                     }
                                 },
                                 onSwitchRunningApp = { running ->
@@ -281,10 +313,12 @@ class MainActivity : ComponentActivity() {
                                     if (running.id == "terminal") {
                                         ptySession?.stop()
                                         shellRunning = false
+                                    } else if (running.id == "firefox") {
+                                        linxEnv.runLinuxCommandAsync("pkill -f firefox 2>/dev/null || true")
                                     }
                                     runningApps.removeAll { it.id == running.id }
                                 },
-                                onOpenDiagnostics = { selectedTab = 2 }
+                                onOpenSettings = { selectedTab = 2 }
                             )
                             1 -> TerminalScreen(
                                 snapshot = terminalSnap,
@@ -308,12 +342,17 @@ class MainActivity : ComponentActivity() {
                                 probe = probeReport,
                                 profile = profile,
                                 rootfsInstalled = rootfsInstalled,
+                                audioActive = audioActive,
                                 installStatusText = installStatusText,
                                 isInstallingBundle = isInstallingBundle,
                                 trackpadSensitivity = sensitivity,
                                 naturalScroll = naturalScroll,
                                 onSelectProfile = { profile = it },
                                 onImportBundle = { bundlePicker.launch(arrayOf("*/*")) },
+                                onInstallFirefoxInTerminal = {
+                                    selectedTab = 1
+                                    ptySession?.write("pkg install firefox\r")
+                                },
                                 onSensitivityChange = { sensitivity = it },
                                 onNaturalScrollChange = { naturalScroll = it },
                                 onRerunProbe = { refreshProbe() },
@@ -343,13 +382,14 @@ class MainActivity : ComponentActivity() {
         }
         when (intent.data?.host) {
             "terminal" -> selectedTabState.intValue = 1
-            "diagnostics" -> selectedTabState.intValue = 2
-            "home" -> selectedTabState.intValue = 0
+            "settings", "diagnostics" -> selectedTabState.intValue = 2
+            "home", "apps" -> selectedTabState.intValue = 0
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         ptySession?.stop()
+        LinxAudioBridge.nativeStopAudioServer()
     }
 }

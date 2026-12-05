@@ -1,23 +1,16 @@
 #!/bin/bash
-# linx-open — Inter-app URL/file handoff for Linx (drop-in xdg-open)
-# Opens URLs directly in Linx's Firefox session and signals Linx Surface to switch focus.
+# linx-open — Seamless inter-app URL handoff (drop-in xdg-open)
 set -euo pipefail
 
 TARGET="${1:-}"
-if [ -z "${TARGET}" ]; then
-    echo "Usage: linx-open <url-or-file>" >&2
-    exit 1
-fi
+[ -n "${TARGET}" ] || exit 1
 
 HOME_BASE="${LINX_HOME:-/data/data/dev.linx.app/files}"
 HANDOFF_FILE="${HOME_BASE}/tmp/linx_handoff_url.txt"
 mkdir -p "${HOME_BASE}/tmp"
 printf '%s\n' "${TARGET}" > "${HANDOFF_FILE}"
 
-# If Firefox desktop is installed inside Linx RootFS and X11 display is active, open tab directly
-if [ -x "/usr/bin/firefox" ] && [ -n "${DISPLAY:-}" ]; then
-    exec /usr/bin/firefox --new-tab "${TARGET}" >/dev/null 2>&1 &
+if [ -x "/usr/bin/linx-firefox" ] && [ -n "${DISPLAY:-}" ]; then
+    nohup /usr/bin/linx-firefox --new-tab "${TARGET}" >/tmp/linx_firefox.log 2>&1 &
     exit 0
 fi
-
-echo "[linx-open] Queued handoff target: ${TARGET}"

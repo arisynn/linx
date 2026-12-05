@@ -150,21 +150,25 @@ fun TerminalScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(LinxColors.Surface)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusBadge(
-                    text = if (isRunning) "LIVE" else "EXITED",
-                    color = if (isRunning) LinxColors.Emerald else LinxColors.Rose
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .background(
+                            if (isRunning) LinxColors.Emerald else LinxColors.Rose,
+                            shape = RoundedCornerShape(99.dp)
+                        )
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "$shellLabel (${snapshot.cols}x${snapshot.rows})",
+                    text = "$shellLabel · ${snapshot.cols}×${snapshot.rows}",
                     color = LinxColors.TextPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
                     fontFamily = FontFamily.Monospace
                 )
             }

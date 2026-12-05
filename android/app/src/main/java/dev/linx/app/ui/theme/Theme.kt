@@ -6,18 +6,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 object LinxColors {
-    val Bg = Color(0xFF0A0D12)
-    val Surface = Color(0xFF121824)
-    val SurfaceElevated = Color(0xFF1B2434)
-    val Border = Color(0xFF263348)
-    val Cyan = Color(0xFF22D3EE)
-    val Emerald = Color(0xFF34D399)
-    val Amber = Color(0xFFFBBF24)
+    val Bg = Color(0xFF080A0F)
+    val Surface = Color(0xFF10141D)
+    val SurfaceElevated = Color(0xFF171D29)
+    val Border = Color(0xFF222B3B)
+    val Cyan = Color(0xFF38BDF8)
+    val Emerald = Color(0xFF2DD4BF)
+    val Amber = Color(0xFFF59E0B)
     val Rose = Color(0xFFF43F5E)
-    val TextPrimary = Color(0xFFF1F5F9)
-    val TextSecondary = Color(0xFF94A3B8)
+    val TextPrimary = Color(0xFFF8FAFC)
+    val TextSecondary = Color(0xFF8B9BB4)
     val FirefoxOrange = Color(0xFFFF7139)
-    val TerminalGreen = Color(0xFF10B981)
+    val TerminalGreen = Color(0xFF34D399)
 }
 
 private val LinxDarkScheme = darkColorScheme(

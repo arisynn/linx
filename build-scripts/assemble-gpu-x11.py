@@ -62,7 +62,6 @@ SKIP_PACKAGES = {
     "filesystem",
     "bash",
     "systemd",
-    "systemd-libs",
     "systemd-sysvcompat",
     "linux-aarch64",
     "linux-api-headers",

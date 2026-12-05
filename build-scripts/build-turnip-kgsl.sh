@@ -79,8 +79,8 @@ mkdir -p "${OUT_PREFIX}/usr/share/vulkan/icd.d"
 cat > "${OUT_PREFIX}/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json" <<'EOF'
 {
     "ICD": {
-        "api_version": "1.3.296",
-        "library_path": "/usr/lib/libvulkan_freedreno.so"
+        "api_version": "1.4.304",
+        "library_path": "libvulkan_freedreno.so"
     },
     "file_format_version": "1.0.0"
 }

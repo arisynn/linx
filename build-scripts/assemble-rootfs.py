@@ -289,12 +289,19 @@ def main() -> int:
             shutil.copy2(src, dst)
             os.chmod(dst, 0o755)
 
-        # Install linx-pkg & linx-open (+ xdg-open symlink)
-        for script_name in ("linx-pkg", "linx-open"):
+        # Install pkg (Termux-style), linx-pkg alias, linx-open (+ xdg-open), linx-x11-start, linx-firefox
+        for script_name in ("pkg", "linx-open", "linx-x11-start", "linx-firefox"):
             src = overlay_dir / "bin" / script_name
+            if not src.exists():
+                continue
             dst = rootfs / "usr/bin" / script_name
             shutil.copy2(src, dst)
             os.chmod(dst, 0o755)
+
+        linx_pkg = rootfs / "usr/bin/linx-pkg"
+        if linx_pkg.exists() or linx_pkg.is_symlink():
+            linx_pkg.unlink()
+        linx_pkg.symlink_to("pkg")
 
         xdg_open = rootfs / "usr/bin/xdg-open"
         if xdg_open.exists() or xdg_open.is_symlink():
@@ -303,11 +310,11 @@ def main() -> int:
 
         # Write minimal essential /etc files
         (rootfs / "etc/os-release").write_text(
-            'NAME="Linx Linux ARM64"\n'
-            'PRETTY_NAME="Linx Linux ARM64 (Arch Base • Zero-PRoot)"\n'
+            'NAME="Linx"\n'
+            'PRETTY_NAME="Linx Linux ARM64"\n'
             'ID=linx\n'
             'ID_LIKE=arch\n'
-            'VERSION_ID="0.2.0"\n',
+            'VERSION_ID="0.4.0"\n',
             encoding="utf-8",
         )
         (rootfs / "etc/resolv.conf").write_text(

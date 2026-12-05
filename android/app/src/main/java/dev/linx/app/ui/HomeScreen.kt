@@ -24,13 +24,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.TouchApp
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -65,62 +63,53 @@ fun HomeScreen(
     onLaunchApp: (LinxAppEntry) -> Unit,
     onSwitchRunningApp: (RunningLinxApp) -> Unit,
     onCloseRunningApp: (RunningLinxApp) -> Unit,
-    onOpenDiagnostics: () -> Unit
+    onOpenSettings: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(LinxColors.Bg)
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = 20.dp)
     ) {
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
-        // Header Bar
+        // Quiet-Confidence Minimal Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "LINX",
-                    color = LinxColors.Cyan,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 2.sp
-                )
-                Text(
-                    text = "Parallel Space • Direct-GPU Linux Hub",
-                    color = LinxColors.TextSecondary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Linx",
+                color = LinxColors.TextPrimary,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp
+            )
+
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = LinxColors.SurfaceElevated,
-                border = BorderStroke(1.dp, LinxColors.Border),
-                modifier = Modifier.clickable { onOpenDiagnostics() }
+                color = LinxColors.Surface,
+                border = BorderStroke(0.8.dp, LinxColors.Border),
+                modifier = Modifier.clickable { onOpenSettings() }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val ok = probe?.kgslAvailable == true && probe.privateExecPassed
-                    Icon(
-                        imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.Memory,
-                        contentDescription = null,
-                        tint = if (ok) LinxColors.Emerald else LinxColors.Amber,
-                        modifier = Modifier.size(14.dp)
+                    val ready = probe?.kgslAvailable == true && !probe.isSoftwareRenderer
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (ready) LinxColors.Emerald else LinxColors.Amber)
                     )
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Spacer(modifier = Modifier.width(7.dp))
                     Text(
-                        text = if (probe == null) "Probing..." else if (probe.kgslAvailable) "KGSL ${probe.kgslChipIdHex}" else "Probe",
-                        color = LinxColors.TextPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        text = shortGpuLabel(probe) + " · " + profile.label,
+                        color = LinxColors.TextSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -128,84 +117,69 @@ fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Engine Status Hero Card
-        Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = LinxColors.Surface),
-            border = BorderStroke(1.dp, LinxColors.Border),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onOpenDiagnostics() }
-        ) {
-            Box(
+        // Subtle Setup Card (shown only when base system isn't imported yet)
+        if (!rootfsInstalled) {
+            Spacer(modifier = Modifier.height(18.dp))
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = LinxColors.Surface),
+                border = BorderStroke(0.8.dp, LinxColors.Border),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                LinxColors.Cyan.copy(alpha = 0.14f),
-                                LinxColors.Emerald.copy(alpha = 0.06f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-                    .padding(16.dp)
+                    .clickable { onOpenSettings() }
             ) {
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(LinxColors.Cyan.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = probe?.kgslGpuName ?: "Mendeteksi Hardware GPU...",
-                            color = LinxColors.TextPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        StatusBadge(
-                            text = profile.label,
-                            color = LinxColors.Cyan
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = LinxColors.Cyan,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatusBadge(
-                            text = if (probe?.privateExecPassed == true) "Zero-PRoot ELF OK" else "Checking Exec",
-                            color = if (probe?.privateExecPassed == true) LinxColors.Emerald else LinxColors.Amber
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Setup Environment",
+                            color = LinxColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
-                        StatusBadge(
-                            text = if (rootfsInstalled) "Arch RootFS Ready" else "Slim Core M1",
-                            color = if (rootfsInstalled) LinxColors.Emerald else LinxColors.TextSecondary
+                        Text(
+                            text = "Import system bundle in Settings to unlock apps",
+                            color = LinxColors.TextSecondary,
+                            fontSize = 12.sp
                         )
                     }
                 }
             }
         }
 
-        // Running Apps Switcher Strip (Parallel Space active session strip)
+        // Active Sessions Strip
         if (runningApps.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(22.dp))
             Text(
-                text = "RUNNING APPS (${runningApps.size})",
+                text = "Active",
                 color = LinxColors.TextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(runningApps, key = { it.id }) { running ->
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = LinxColors.SurfaceElevated,
-                        border = BorderStroke(1.dp, LinxColors.Cyan.copy(alpha = 0.45f)),
+                        color = LinxColors.Surface,
+                        border = BorderStroke(0.8.dp, LinxColors.Border),
                         modifier = Modifier.clickable { onSwitchRunningApp(running) }
                     ) {
                         Row(
@@ -214,34 +188,27 @@ fun HomeScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
                                     .background(LinxColors.Emerald)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = running.name,
-                                    color = LinxColors.TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = running.statusText,
-                                    color = LinxColors.TextSecondary,
-                                    fontSize = 10.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = running.name,
+                                color = LinxColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
                             IconButton(
                                 onClick = { onCloseRunningApp(running) },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(26.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Tutup",
+                                    contentDescription = "Close",
                                     tint = LinxColors.TextSecondary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
@@ -250,27 +217,26 @@ fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(24.dp))
 
         Text(
-            text = "LINUX APPS",
+            text = "Apps",
             color = LinxColors.TextSecondary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
         )
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // App Grid
+        // Clean Minimalist App Grid
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(bottom = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(bottom = 28.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.weight(1f)
         ) {
             items(apps, key = { it.id }) { app ->
-                LinxAppCard(
+                LinxAppTile(
                     app = app,
                     onClick = { onLaunchApp(app) }
                 )
@@ -280,29 +246,37 @@ fun HomeScreen(
 }
 
 @Composable
-private fun LinxAppCard(
+private fun LinxAppTile(
     app: LinxAppEntry,
     onClick: () -> Unit
 ) {
     val (icon, tint) = appIconAndTint(app.iconType)
     Card(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = LinxColors.Surface),
-        border = BorderStroke(1.dp, LinxColors.Border),
+        border = BorderStroke(0.8.dp, LinxColors.Border),
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
-            ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            tint.copy(alpha = 0.08f),
+                            Color.Transparent
+                        )
+                    )
+                )
+                .padding(18.dp)
+        ) {
+            Column {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(15.dp))
                         .background(tint.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -310,37 +284,27 @@ private fun LinxAppCard(
                         imageVector = icon,
                         contentDescription = app.name,
                         tint = tint,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(25.dp)
                     )
                 }
-
-                if (!app.isInstalled) {
-                    Icon(
-                        imageVector = Icons.Rounded.Warning,
-                        contentDescription = "Belum terpasang",
-                        tint = LinxColors.Amber,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+                Spacer(modifier = Modifier.height(18.dp))
+                Text(
+                    text = app.name,
+                    color = LinxColors.TextPrimary,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = app.subtitle,
+                    color = LinxColors.TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                text = app.name,
-                color = LinxColors.TextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = app.subtitle,
-                color = LinxColors.TextSecondary,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
@@ -350,7 +314,7 @@ fun StatusBadge(text: String, color: Color) {
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = color.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.35f))
+        border = BorderStroke(0.8.dp, color.copy(alpha = 0.3f))
     ) {
         Text(
             text = text,
@@ -362,9 +326,20 @@ fun StatusBadge(text: String, color: Color) {
     }
 }
 
+private fun shortGpuLabel(probe: HardwareProbeReport?): String {
+    if (probe == null) return "Initializing"
+    val raw = probe.kgslGpuName
+    return when {
+        raw.contains("Adreno 750", ignoreCase = true) -> "Adreno 750"
+        raw.contains("Adreno", ignoreCase = true) -> raw.substringBefore(" (")
+        probe.vulkanAvailable -> probe.vulkanDeviceName.take(16)
+        else -> "System"
+    }
+}
+
 fun appIconAndTint(type: AppIconType): Pair<ImageVector, Color> = when (type) {
     AppIconType.FIREFOX -> Icons.Rounded.Language to LinxColors.FirefoxOrange
     AppIconType.TERMINAL -> Icons.Rounded.Terminal to LinxColors.TerminalGreen
-    AppIconType.TRACKPAD_LAB -> Icons.Rounded.TouchApp to LinxColors.Cyan
+    AppIconType.TRACKPAD_LAB -> Icons.Rounded.DesktopWindows to LinxColors.Cyan
     AppIconType.GENERIC -> Icons.Rounded.Apps to LinxColors.Cyan
 }

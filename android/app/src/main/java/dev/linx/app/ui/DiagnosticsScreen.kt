@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,23 +13,28 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -45,12 +51,14 @@ fun DiagnosticsScreen(
     probe: HardwareProbeReport?,
     profile: PerformanceProfile,
     rootfsInstalled: Boolean,
+    audioActive: Boolean,
     installStatusText: String,
     isInstallingBundle: Boolean,
     trackpadSensitivity: Float,
     naturalScroll: Boolean,
     onSelectProfile: (PerformanceProfile) -> Unit,
     onImportBundle: () -> Unit,
+    onInstallFirefoxInTerminal: () -> Unit,
     onSensitivityChange: (Float) -> Unit,
     onNaturalScrollChange: (Boolean) -> Unit,
     onRerunProbe: () -> Unit,
@@ -63,174 +71,68 @@ fun DiagnosticsScreen(
             .fillMaxSize()
             .background(LinxColors.Bg)
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         Text(
-            text = "Diagnostics & Settings",
+            text = "Settings",
             color = LinxColors.TextPrimary,
-            fontSize = 20.sp,
+            fontSize = 24.sp,
             fontWeight = FontWeight.Bold
         )
 
-        // Hardware Probe Card
-        SectionCard(title = "HARDWARE & GPU PROBE (LIVE JNI)") {
-            if (probe == null) {
-                Text("Menjalankan probe hardware...", color = LinxColors.TextSecondary, fontSize = 13.sp)
-            } else {
-                ProbeRow(
-                    label = "Device / OS",
-                    value = "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-                    ok = true
-                )
-                ProbeRow(
-                    label = "/dev/kgsl-3d0 Direct",
-                    value = if (probe.kgslAvailable) {
-                        "${probe.kgslGpuName} (${probe.kgslChipIdHex}) • MMU=${probe.kgslMmuEnabled}"
-                    } else {
-                        "FAIL: ${probe.kgslError}"
-                    },
-                    ok = probe.kgslAvailable
-                )
-                ProbeRow(
-                    label = "Vulkan Hardware",
-                    value = if (probe.vulkanAvailable) {
-                        "${probe.vulkanDeviceName} • API ${probe.vulkanApiVersion}"
-                    } else {
-                        "FAIL: ${probe.vulkanError}"
-                    },
-                    ok = probe.vulkanAvailable && !probe.isSoftwareRenderer
-                )
-                ProbeRow(
-                    label = "EGL / GLES3",
-                    value = if (probe.eglAvailable) {
-                        "${probe.glRenderer} (${probe.glVendor})"
-                    } else {
-                        "Unavailable"
-                    },
-                    ok = probe.eglAvailable && !probe.isSoftwareRenderer
-                )
-                ProbeRow(
-                    label = "Private Dir ELF execve()",
-                    value = probe.privateExecDetail,
-                    ok = probe.privateExecPassed
-                )
-                ProbeRow(
-                    label = "IPC & Page Size",
-                    value = "ashmem=${probe.ashmemAvailable} • memfd=${probe.memfdAvailable} • page=${probe.pageSizeBytes}B",
-                    ok = probe.ashmemAvailable || probe.memfdAvailable
-                )
-                ProbeRow(
-                    label = "GPU-First Policy",
-                    value = if (!probe.isSoftwareRenderer) "Hardware GPU Active (No SwiftShader)" else "WARNING: Software Renderer Detected",
-                    ok = !probe.isSoftwareRenderer
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = onRerunProbe,
-                    colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Cyan, contentColor = LinxColors.Bg),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Re-run Probe", fontWeight = FontWeight.Bold)
-                }
-                OutlinedButton(
-                    onClick = { clipboard.setText(AnnotatedString(onExportReport())) },
-                    border = BorderStroke(1.dp, LinxColors.Border),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Copy Log", color = LinxColors.TextPrimary)
-                }
-            }
-        }
-
-        // RootFS & Bundles Card
-        SectionCard(title = "LINUX ROOTFS & BUNDLES (ZERO PROOT)") {
-            ProbeRow(
-                label = "Arch Linux ARM64 RootFS",
-                value = if (rootfsInstalled) "Terpasang (glibc + liblinx_vfs.so + linx-pkg)" else "Belum terpasang • Impor linx-rootfs-base.tar.gz",
-                ok = rootfsInstalled
-            )
-            if (installStatusText.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = installStatusText,
-                    color = if (isInstallingBundle) LinxColors.Cyan else LinxColors.TextSecondary,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp
-                )
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Button(
-                onClick = onImportBundle,
-                enabled = !isInstallingBundle,
-                colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Emerald, contentColor = LinxColors.Bg),
-                modifier = Modifier.fillMaxWidth()
+        // Display & Performance
+        SettingsGroup(title = "Display") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = if (isInstallingBundle) "Mengekstrak Bundle..." else "Import RootFS / App Bundle (.tar.gz)",
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // Performance Profile Card
-        SectionCard(title = "LINX ADAPTIVE PROFILE") {
-            PerformanceProfile.entries.forEach { item ->
-                val selected = item == profile
-                Card(
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (selected) LinxColors.Cyan.copy(alpha = 0.14f) else LinxColors.SurfaceElevated
-                    ),
-                    border = BorderStroke(1.dp, if (selected) LinxColors.Cyan else LinxColors.Border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .clickable { onSelectProfile(item) }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                PerformanceProfile.entries.forEach { item ->
+                    val selected = item == profile
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) LinxColors.Cyan.copy(alpha = 0.16f) else LinxColors.SurfaceElevated,
+                        border = BorderStroke(0.8.dp, if (selected) LinxColors.Cyan else LinxColors.Border),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onSelectProfile(item) }
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                             Text(
                                 text = item.label,
                                 color = if (selected) LinxColors.Cyan else LinxColors.TextPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = item.summary,
                                 color = LinxColors.TextSecondary,
-                                fontSize = 11.sp
+                                fontSize = 10.sp
                             )
-                        }
-                        if (selected) {
-                            StatusBadge("ACTIVE", LinxColors.Cyan)
                         }
                     }
                 }
             }
         }
 
-        // Laptop Trackpad Settings Card
-        SectionCard(title = "LAPTOP TRACKPAD CONTROLS") {
+        // Trackpad Controls
+        SettingsGroup(title = "Trackpad") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Sensitivitas Kursor", color = LinxColors.TextPrimary, fontSize = 13.sp)
+                Text("Pointer Speed", color = LinxColors.TextPrimary, fontSize = 13.5.sp)
                 Text(
                     text = String.format("%.2fx", trackpadSensitivity),
                     color = LinxColors.Cyan,
                     fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
             Slider(
@@ -248,76 +150,166 @@ fun DiagnosticsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Natural 2-Finger Scroll", color = LinxColors.TextPrimary, fontSize = 13.sp)
-                    Text("Geser 2 jari searah konten seperti trackpad modern", color = LinxColors.TextSecondary, fontSize = 11.sp)
+                    Text("Natural Scroll", color = LinxColors.TextPrimary, fontSize = 13.5.sp)
+                    Text("Two-finger scroll follows content", color = LinxColors.TextSecondary, fontSize = 11.5.sp)
                 }
                 Switch(
                     checked = naturalScroll,
                     onCheckedChange = onNaturalScrollChange,
-                    colors = SwitchDefaults.colors(checkedThumbColor = LinxColors.Bg, checkedTrackColor = LinxColors.Cyan)
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = LinxColors.Bg,
+                        checkedTrackColor = LinxColors.Cyan
+                    )
                 )
             }
-        }
-
-        SectionCard(title = "BUILD INFO") {
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Linx v${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID}) • Slim APK • Private CI Build",
+                text = "Tap: Click  ·  Hold + Tap: Right Click  ·  2-Finger: Scroll & Zoom",
                 color = LinxColors.TextSecondary,
-                fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp
             )
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        // Packages & Storage
+        SettingsGroup(title = "Packages") {
+            InfoRow(
+                label = "Environment",
+                value = if (rootfsInstalled) "Installed" else "Not installed",
+                healthy = rootfsInstalled
+            )
+            if (installStatusText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = installStatusText,
+                    color = if (isInstallingBundle) LinxColors.Cyan else LinxColors.TextSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = onImportBundle,
+                enabled = !isInstallingBundle,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Cyan, contentColor = LinxColors.Bg),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isInstallingBundle) "Extracting..." else "Import Bundle (.tar.gz)",
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (rootfsInstalled) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onInstallFirefoxInTerminal,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(0.8.dp, LinxColors.Border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Install Firefox via pkg", color = LinxColors.TextPrimary, fontSize = 13.sp)
+                }
+            }
+        }
+
+        // Compact System Info
+        SettingsGroup(title = "System") {
+            InfoRow("Device", "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}", true)
+            HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
+            InfoRow(
+                "Graphics",
+                probe?.kgslGpuName ?: "Detecting...",
+                probe?.kgslAvailable == true && !probe.isSoftwareRenderer
+            )
+            HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
+            InfoRow(
+                "Vulkan",
+                if (probe?.vulkanAvailable == true) "${probe.vulkanDeviceName} (${probe.vulkanApiVersion})" else "Unavailable",
+                probe?.vulkanAvailable == true
+            )
+            HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
+            InfoRow(
+                "Audio",
+                if (audioActive) "AAudio Ready" else "Standby",
+                audioActive
+            )
+            HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
+            InfoRow("Version", "Linx ${BuildConfig.VERSION_NAME}", true)
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onRerunProbe,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(0.8.dp, LinxColors.Border),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Refresh", color = LinxColors.TextPrimary, fontSize = 12.5.sp)
+                }
+                OutlinedButton(
+                    onClick = { clipboard.setText(AnnotatedString(onExportReport())) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(0.8.dp, LinxColors.Border),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Copy Info", color = LinxColors.TextPrimary, fontSize = 12.5.sp)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun SectionCard(
+private fun SettingsGroup(
     title: String,
     content: @Composable () -> Unit
 ) {
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = LinxColors.Surface),
-        border = BorderStroke(1.dp, LinxColors.Border),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = title,
-                color = LinxColors.Cyan,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            content()
+    Column {
+        Text(
+            text = title,
+            color = LinxColors.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+        )
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = LinxColors.Surface),
+            border = BorderStroke(0.8.dp, LinxColors.Border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                content()
+            }
         }
     }
 }
 
 @Composable
-private fun ProbeRow(label: String, value: String, ok: Boolean) {
+private fun InfoRow(label: String, value: String, healthy: Boolean) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.Top
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        StatusBadge(
-            text = if (ok) "PASS" else "FAIL",
-            color = if (ok) LinxColors.Emerald else LinxColors.Rose
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(label, color = LinxColors.TextSecondary, fontSize = 11.sp)
-            Text(
-                text = value,
-                color = LinxColors.TextPrimary,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.5.sp
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (healthy) LinxColors.Emerald else LinxColors.Amber)
             )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(label, color = LinxColors.TextSecondary, fontSize = 13.sp)
         }
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            color = LinxColors.TextPrimary,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }

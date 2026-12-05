@@ -1,0 +1,39 @@
+#!/bin/bash
+# linx-firefox — Launches Firefox Desktop ARM64 with Adreno 750 Hardware WebRender
+set -euo pipefail
+
+export DISPLAY="${DISPLAY:-:0}"
+export HOME="/home/linx"
+export XDG_CONFIG_HOME="/home/linx/.config"
+export XDG_CACHE_HOME="/home/linx/.cache"
+export XDG_RUNTIME_DIR="/tmp/xdg-runtime"
+mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" "${XDG_RUNTIME_DIR}"
+chmod 700 "${XDG_RUNTIME_DIR}"
+
+# Direct Adreno 750 Hardware GPU (Turnip KGSL + Zink) — never fallback to SwiftShader
+export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+export MESA_LOADER_DRIVER_OVERRIDE="zink"
+export GALLIUM_DRIVER="zink"
+export LIBGL_ALWAYS_SOFTWARE="0"
+export TU_DEBUG="noconform"
+
+# Android non-root blocks CLONE_NEWUSER; app remains isolated inside Android SELinux sandbox
+export MOZ_DISABLE_CONTENT_SANDBOX="1"
+export MOZ_DISABLE_RDD_SANDBOX="1"
+export MOZ_DISABLE_GMP_SANDBOX="1"
+export MOZ_ENABLE_WAYLAND="0"
+export MOZ_X11_EGL="1"
+export MOZ_WEBRENDER="1"
+
+# Start session D-Bus if installed and not running
+if command -v dbus-daemon >/dev/null 2>&1 && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/dbus.sock"
+    dbus-daemon --session --address="${DBUS_SESSION_BUS_ADDRESS}" --fork 2>/dev/null || true
+fi
+
+if [ ! -x "/usr/bin/firefox" ]; then
+    echo "Firefox is not installed yet. Run: pkg install firefox" >&2
+    exit 1
+fi
+
+exec /usr/bin/firefox "$@"

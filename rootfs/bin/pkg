@@ -1,0 +1,210 @@
+#!/bin/bash
+# pkg — Clean Termux-style Arch Linux ARM64 package manager for Linx
+set -euo pipefail
+
+ROOTFS="${LINX_ROOTFS:-/data/data/dev.linx.app/files/rootfs}"
+CACHE_DIR="${ROOTFS}/var/cache/linx-pkg"
+DB_DIR="${ROOTFS}/var/lib/linx-pkg"
+INSTALLED_FILE="${DB_DIR}/installed.txt"
+MIRROR="${LINX_MIRROR:-http://mirror.archlinuxarm.org/aarch64}"
+
+mkdir -p "${CACHE_DIR}" "${DB_DIR}"
+touch "${INSTALLED_FILE}"
+
+SKIP_RE="^(systemd|systemd-sysvcompat|linux-aarch64|linux-api-headers|dbus-broker|dbus-broker-units|shadow|pam|pambase|util-linux|vulkan-swrast)$"
+
+usage() {
+    cat <<EOF
+Linx Package Manager (pkg)
+Usage:
+  pkg update                Refresh package databases
+  pkg upgrade               Upgrade installed packages
+  pkg search <keyword>      Search packages
+  pkg install <pkg...>      Install package(s) and dependencies
+  pkg remove <pkg>          Remove package record
+  pkg list                  List installed packages
+  pkg info                  Show storage & package summary
+EOF
+}
+
+update_db() {
+    for repo in core extra; do
+        echo "Syncing ${repo}..."
+        curl -fL --progress-bar "${MIRROR}/${repo}/${repo}.db" -o "${CACHE_DIR}/${repo}.db.tar.gz"
+        rm -rf "${DB_DIR}/${repo}"
+        mkdir -p "${DB_DIR}/${repo}"
+        tar --no-same-owner -xf "${CACHE_DIR}/${repo}.db.tar.gz" -C "${DB_DIR}/${repo}"
+    done
+    echo "Package index updated."
+}
+
+find_pkg_dir() {
+    local spec="$1"
+    local name="${spec%%[><=]*}"
+    for repo in core extra; do
+        [ -d "${DB_DIR}/${repo}" ] || continue
+        local match
+        match=$(find "${DB_DIR}/${repo}" -maxdepth 1 -type d -name "${name}-[0-9]*" 2>/dev/null | head -n 1 || true)
+        if [ -n "${match}" ] && [ -f "${match}/desc" ]; then
+            echo "${repo}|${match}"
+            return 0
+        fi
+    done
+    # Fallback: resolve virtual PROVIDES (e.g. libfoo.so or sh)
+    for repo in core extra; do
+        [ -d "${DB_DIR}/${repo}" ] || continue
+        local prov_file
+        prov_file=$(grep -rlE "^${name}([><=].*)?$" "${DB_DIR}/${repo}"/*/desc "${DB_DIR}/${repo}"/*/depends 2>/dev/null | head -n 1 || true)
+        if [ -n "${prov_file}" ]; then
+            echo "${repo}|$(dirname "${prov_file}")"
+            return 0
+        fi
+    done
+    return 1
+}
+
+get_field() {
+    local dir="$1"
+    local field="$2"
+    for f in "${dir}/desc" "${dir}/depends"; do
+        [ -f "$f" ] || continue
+        awk -v key="%${field}%" '
+            $0 == key { active=1; next }
+            /^%/ { active=0 }
+            active && NF { print }
+        ' "$f"
+    done
+}
+
+install_one() {
+    local raw="$1"
+    local pkg="${raw%%[><=]*}"
+    if [ -z "${pkg}" ] || echo "${pkg}" | grep -qE "${SKIP_RE}"; then
+        return 0
+    fi
+    if grep -qx "${pkg}" "${INSTALLED_FILE}" 2>/dev/null; then
+        return 0
+    fi
+
+    local found
+    if ! found=$(find_pkg_dir "${pkg}"); then
+        return 0
+    fi
+
+    local repo="${found%%|*}"
+    local dir="${found#*|}"
+    local real_name
+    real_name=$(get_field "${dir}" "NAME" | head -n 1)
+    [ -n "${real_name}" ] || real_name="${pkg}"
+
+    if echo "${real_name}" | grep -qE "${SKIP_RE}"; then
+        return 0
+    fi
+    if grep -qx "${real_name}" "${INSTALLED_FILE}" 2>/dev/null; then
+        return 0
+    fi
+
+    local filename
+    filename=$(get_field "${dir}" "FILENAME" | head -n 1)
+    [ -n "${filename}" ] || return 0
+
+    echo "${real_name}" >> "${INSTALLED_FILE}"
+
+    local deps
+    deps=$(get_field "${dir}" "DEPENDS" || true)
+    if [ -n "${deps}" ]; then
+        while IFS= read -r dep; do
+            [ -n "${dep}" ] && install_one "${dep}"
+        done <<< "${deps}"
+    fi
+
+    local archive="${CACHE_DIR}/${filename}"
+    if [ ! -f "${archive}" ]; then
+        echo "Downloading ${real_name}..."
+        curl -fL --progress-bar "${MIRROR}/${repo}/${filename}" -o "${archive}"
+    fi
+
+    echo "Installing ${real_name}..."
+    tar --no-same-owner --warning=no-unknown-keyword \
+        --exclude='.PKGINFO' --exclude='.MTREE' --exclude='.BUILDINFO' --exclude='.INSTALL' \
+        -xf "${archive}" -C "${ROOTFS}" 2>/dev/null || true
+}
+
+configure_firefox_if_installed() {
+    if [ -x "${ROOTFS}/usr/bin/firefox" ]; then
+        mkdir -p "${ROOTFS}/usr/lib/firefox/defaults/pref"
+        cat > "${ROOTFS}/usr/lib/firefox/defaults/pref/linx-prefs.js" <<'JSEOF'
+pref("gfx.webrender.all", true);
+pref("gfx.webrender.compositor", false);
+pref("layers.acceleration.force-enabled", true);
+pref("media.ffmpeg.vaapi.enabled", false);
+pref("browser.tabs.inTitlebar", 0);
+pref("browser.shell.checkDefaultBrowser", false);
+pref("toolkit.telemetry.enabled", false);
+JSEOF
+        echo "Firefox desktop configured. Launch it directly from Linx Home."
+    fi
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "${cmd}" in
+    update)
+        update_db
+        ;;
+    upgrade)
+        update_db
+        if [ -s "${INSTALLED_FILE}" ]; then
+            echo "Checking installed packages..."
+            mapfile -t current_pkgs < <(sort -u "${INSTALLED_FILE}")
+            : > "${INSTALLED_FILE}"
+            for p in "${current_pkgs[@]}"; do
+                install_one "${p}"
+            done
+        fi
+        configure_firefox_if_installed
+        echo "Upgrade complete."
+        ;;
+    search)
+        q="${1:-}"
+        [ -z "${q}" ] && { usage; exit 1; }
+        [ -d "${DB_DIR}/core" ] || update_db
+        for repo in core extra; do
+            [ -d "${DB_DIR}/${repo}" ] || continue
+            find "${DB_DIR}/${repo}" -maxdepth 1 -mindepth 1 -type d -printf "%f\n" | grep -i "${q}" | sort | sed "s|^|${repo}/|" || true
+        done
+        ;;
+    install|in|i)
+        [ $# -eq 0 ] && { usage; exit 1; }
+        [ -d "${DB_DIR}/core" ] || update_db
+        for p in "$@"; do
+            if [ "${p}" = "firefox" ]; then
+                for dep_extra in systemd-libs dbus gtk3 noto-fonts alsa-lib firefox; do
+                    install_one "${dep_extra}"
+                done
+            else
+                install_one "${p}"
+            fi
+        done
+        configure_firefox_if_installed
+        echo "Done."
+        ;;
+    remove|rm)
+        target="${1:-}"
+        [ -z "${target}" ] && { usage; exit 1; }
+        grep -vx "${target}" "${INSTALLED_FILE}" > "${INSTALLED_FILE}.tmp" 2>/dev/null || true
+        mv "${INSTALLED_FILE}.tmp" "${INSTALLED_FILE}"
+        echo "Removed ${target} from package index."
+        ;;
+    list)
+        sort -u "${INSTALLED_FILE}"
+        ;;
+    info)
+        echo "Packages: $(sort -u "${INSTALLED_FILE}" | wc -l) installed"
+        echo "Mirror:   ${MIRROR}"
+        ;;
+    *)
+        usage
+        ;;
+esac
