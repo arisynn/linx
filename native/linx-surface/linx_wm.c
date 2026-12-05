@@ -281,14 +281,20 @@ static void focus_and_maximize(xcb_window_t win, int maximize) {
     xcb_flush(g_conn);
 }
 
+static void release_all_mouse_buttons(void) {
+    for (uint8_t btn = 1; btn <= 3; ++btn) {
+        xcb_test_fake_input(g_conn, XCB_BUTTON_RELEASE, btn, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
+    }
+}
+
 static void set_live_viewport(int32_t req_w, int32_t req_h) {
     if (req_w < 320 || req_h < 320) return;
     uint32_t nw = (uint32_t)req_w;
     uint32_t nh = (uint32_t)req_h;
     if (nw > g_screen->width_in_pixels) nw = g_screen->width_in_pixels;
     if (nh > g_screen->height_in_pixels) nh = g_screen->height_in_pixels;
-    if (nw == g_vp_w && nh == g_vp_h) return;
 
+    release_all_mouse_buttons();
     g_vp_w = nw;
     g_vp_h = nh;
     update_workarea_prop();
@@ -296,10 +302,10 @@ static void set_live_viewport(int32_t req_w, int32_t req_h) {
         apply_window_viewport(g_windows[i].win);
     }
     if (g_active_win != XCB_NONE) {
-        uint32_t stack[1] = { XCB_STACK_MODE_ABOVE };
-        xcb_configure_window(g_conn, g_active_win, XCB_CONFIG_WINDOW_STACK_MODE, stack);
+        focus_and_maximize(g_active_win, 1);
+    } else {
+        xcb_flush(g_conn);
     }
-    xcb_flush(g_conn);
 }
 
 static void unregister_window(xcb_window_t win) {
@@ -416,10 +422,13 @@ static void handle_input_packet(const struct linx_input_packet* pkt) {
             inject_keysym((uint32_t)pkt->a, (uint32_t)pkt->b);
             break;
         case LINX_IN_FOCUS_WINDOW:
+            release_all_mouse_buttons();
             if (pkt->a > 0) {
                 focus_and_maximize((xcb_window_t)pkt->a, 1);
             } else if (g_active_win != XCB_NONE) {
                 focus_and_maximize(g_active_win, 1);
+            } else {
+                xcb_flush(g_conn);
             }
             break;
         case LINX_IN_CLOSE_WINDOW:

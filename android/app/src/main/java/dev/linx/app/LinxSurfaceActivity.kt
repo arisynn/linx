@@ -218,6 +218,15 @@ class LinxSurfaceActivity : ComponentActivity() {
         env.runLinuxCommandAsync(script)
     }
 
+    override fun onResume() {
+        super.onResume()
+        enableImmersiveFullscreen()
+        val env = LinxEnvironment(applicationContext)
+        val sock = File(env.tmpDir, "linx_input.sock").absolutePath
+        // Release any stuck X11 mouse button from swipe-away & restore Firefox focus immediately!
+        LinxSurfaceBridge.focusWindow(sock, 0)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         LinxSurfaceBridge.nativeReleaseFb()

@@ -11,6 +11,7 @@ export XDG_CONFIG_HOME="${HOME}/.config"
 export XDG_CACHE_HOME="${HOME}/.cache"
 export XDG_RUNTIME_DIR="${TMPDIR}/xdg-runtime"
 export LINX_AUDIO_SOCK="${LINX_AUDIO_SOCK:-${HOME_BASE}/tmp/linx_audio.sock}"
+export ALSA_CONFIG_PATH="/usr/share/alsa/alsa.conf"
 mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" "${XDG_RUNTIME_DIR}" "${HOME}/Downloads"
 chmod 700 "${XDG_RUNTIME_DIR}"
 

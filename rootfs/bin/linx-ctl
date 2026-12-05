@@ -210,6 +210,93 @@ case "${cmd}" in
         mkdir -p "${HOME_BASE}/tmp"
         echo "open_settings" > "${ACTION_FILE}"
         ;;
+    patch-go|patch-agy)
+        target="${1:-}"
+        python3 - "${target}" <<'PYEOF'
+import os, pathlib, re, struct, sys
+
+arg = sys.argv[1] if len(sys.argv) > 1 else ""
+home = pathlib.Path(os.environ.get("HOME", "/home/linx"))
+candidates = []
+if arg:
+    candidates.append(pathlib.Path(arg))
+else:
+    for d in [home / ".local/bin", pathlib.Path("/usr/local/bin"), pathlib.Path("/usr/bin")]:
+        if d.is_dir():
+            for f in d.iterdir():
+                if "agy" in f.name.lower() or "antigravity" in f.name.lower():
+                    candidates.append(f)
+    for root in [home / ".local/share", home / ".agy_home", home / ".antigravity", home / ".gemini", pathlib.Path("/opt")]:
+        if root.is_dir():
+            for p in root.rglob("*"):
+                if p.is_file() and ("agy" in p.name.lower() or "antigravity" in p.name.lower()):
+                    try:
+                        if p.stat().st_size >= 5 * 1024 * 1024:
+                            candidates.append(p)
+                    except OSError:
+                        pass
+
+# Follow small wrapper scripts (e.g. ~/.local/bin/agy -> agy.va39)
+extra = []
+pat_path = re.compile(r'([~/][^\s"\'`]+(?:agy|antigravity)[^\s"\'`]*)')
+for c in candidates:
+    try:
+        r = c.resolve()
+        if r.is_file() and 0 < r.stat().st_size <= 65536:
+            txt = r.read_text(errors="ignore")
+            for m in pat_path.findall(txt):
+                m = m.replace("$HOME", str(home)).replace("${HOME}", str(home))
+                if m.startswith("~/"):
+                    m = str(home) + m[1:]
+                extra.append(pathlib.Path(m))
+    except OSError:
+        pass
+candidates.extend(extra)
+
+seen = set()
+pat = struct.pack("<III", 0xaa1f03e5, 0xaa1f03e6, 0xd28036e0)
+rep = struct.pack("<III", 0xaa1f03e5, 0xaa1f03e6, 0xd2800600)
+checked = 0
+for c in candidates:
+    try:
+        p = c.resolve()
+        if not p.is_file() or str(p) in seen:
+            continue
+        seen.add(str(p))
+        if p.stat().st_size < 5 * 1024 * 1024:
+            continue
+        with p.open("rb") as fh:
+            if fh.read(4) != b"\x7fELF":
+                continue
+        checked += 1
+        d = bytearray(p.read_bytes())
+        hits = 0
+        i = 0
+        while True:
+            j = d.find(pat, i)
+            if j < 0: break
+            if j % 4 == 0 and j + 16 <= len(d):
+                nxt = struct.unpack_from("<I", d, j + 12)[0]
+                if (nxt & 0xFC000000) == 0x94000000:
+                    d[j:j+12] = rep
+                    hits += 1
+            i = j + 4
+        if hits > 0:
+            tmp = p.with_name(f".{p.name}.linxpatch")
+            tmp.write_bytes(d)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, p)
+            print(f"✓ Patched {hits} Go faccessat2 (#439 -> #48) site(s) in {p}!")
+        else:
+            print(f"✓ Already patched (or no faccessat2 site) in {p}.")
+    except OSError as exc:
+        print(f"! Skipped {c}: {exc}", file=sys.stderr)
+
+if checked == 0:
+    print("No Go/agy ELF binary found. Pass path explicitly: linx patch-go /path/to/binary", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+        ;;
     audio-test|audio)
         echo "Testing Android AAudio bridge (${HOME_BASE}/tmp/linx_audio.sock)..."
         python3 - <<'PYEOF'
