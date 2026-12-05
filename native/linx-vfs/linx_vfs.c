@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -453,4 +454,131 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
     }
 
     return real_execve(resolved, argv, envp);
+}
+
+// Resolve a command name (without '/') against $PATH inside $LINX_ROOTFS
+static int resolve_in_path(const char* file, char* out, size_t out_sz) {
+    if (!file || !file[0]) return 0;
+    if (strchr(file, '/') != NULL) {
+        const char* t = linx_translate_path(file, out, out_sz);
+        if (t != out) {
+            snprintf(out, out_sz, "%s", t);
+        }
+        return 1;
+    }
+    const char* path_env = getenv("PATH");
+    if (!path_env || !path_env[0]) path_env = "/usr/local/bin:/usr/bin:/bin";
+
+    char copy[4096];
+    snprintf(copy, sizeof(copy), "%s", path_env);
+    char* saveptr = NULL;
+    for (char* dir = strtok_r(copy, ":", &saveptr); dir != NULL; dir = strtok_r(NULL, ":", &saveptr)) {
+        char cand[PATH_MAX];
+        snprintf(cand, sizeof(cand), "%s/%s", dir, file);
+        char translated[PATH_MAX];
+        const char* real_cand = linx_translate_path(cand, translated, sizeof(translated));
+        if (access(real_cand, X_OK) == 0) {
+            snprintf(out, out_sz, "%s", real_cand);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+extern char** environ;
+
+int execv(const char* pathname, char* const argv[]) {
+    return execve(pathname, argv, environ);
+}
+
+int execvp(const char* file, char* const argv[]) {
+    char resolved[PATH_MAX];
+    if (resolve_in_path(file, resolved, sizeof(resolved))) {
+        return execve(resolved, argv, environ);
+    }
+    errno = ENOENT;
+    return -1;
+}
+
+int execvpe(const char* file, char* const argv[], char* const envp[]) {
+    char resolved[PATH_MAX];
+    if (resolve_in_path(file, resolved, sizeof(resolved))) {
+        return execve(resolved, argv, envp);
+    }
+    errno = ENOENT;
+    return -1;
+}
+
+static int linx_spawn_common(pid_t* pid, const char* resolved,
+                             const posix_spawn_file_actions_t* file_actions,
+                             const posix_spawnattr_t* attrp,
+                             char* const argv[], char* const envp[]) {
+    RESOLVE_NEXT(int, posix_spawn,
+                 (pid_t*, const char*, const posix_spawn_file_actions_t*,
+                  const posix_spawnattr_t*, char* const[], char* const[]));
+
+    const char* rootfs = linx_get_rootfs();
+    if (!rootfs) {
+        return real_posix_spawn(pid, resolved, file_actions, attrp, argv, envp);
+    }
+
+    char sb_interp[256];
+    char sb_arg[256];
+    if (parse_shebang(resolved, sb_interp, sizeof(sb_interp), sb_arg, sizeof(sb_arg))) {
+        char ir_buf[PATH_MAX];
+        const char* ir = linx_translate_path(sb_interp, ir_buf, sizeof(ir_buf));
+        int orig_argc = 0;
+        if (argv) while (argv[orig_argc] != NULL) orig_argc++;
+        char* new_argv[orig_argc + 5];
+        int idx = 0;
+        new_argv[idx++] = (char*)ir;
+        if (sb_arg[0]) new_argv[idx++] = sb_arg;
+        new_argv[idx++] = (char*)resolved;
+        for (int i = 1; i < orig_argc; ++i) new_argv[idx++] = argv[i];
+        new_argv[idx] = NULL;
+        return linx_spawn_common(pid, ir, file_actions, attrp, new_argv, envp);
+    }
+
+    if (is_glibc_elf_needing_loader(resolved)) {
+        char ld_path[PATH_MAX];
+        char lib_path[PATH_MAX * 2];
+        snprintf(ld_path, sizeof(ld_path), "%s/lib/ld-linux-aarch64.so.1", rootfs);
+        snprintf(lib_path, sizeof(lib_path), "%s/lib:%s/usr/lib:%s/usr/lib/firefox",
+                 rootfs, rootfs, rootfs);
+        int orig_argc = 0;
+        if (argv) while (argv[orig_argc] != NULL) orig_argc++;
+        char* new_argv[orig_argc + 6];
+        int idx = 0;
+        new_argv[idx++] = ld_path;
+        new_argv[idx++] = (char*)"--argv0";
+        new_argv[idx++] = (orig_argc > 0 && argv[0]) ? argv[0] : (char*)resolved;
+        new_argv[idx++] = (char*)"--library-path";
+        new_argv[idx++] = lib_path;
+        new_argv[idx++] = (char*)resolved;
+        for (int i = 1; i < orig_argc; ++i) new_argv[idx++] = argv[i];
+        new_argv[idx] = NULL;
+        return real_posix_spawn(pid, ld_path, file_actions, attrp, new_argv, envp);
+    }
+
+    return real_posix_spawn(pid, resolved, file_actions, attrp, argv, envp);
+}
+
+int posix_spawn(pid_t* pid, const char* path,
+                const posix_spawn_file_actions_t* file_actions,
+                const posix_spawnattr_t* attrp,
+                char* const argv[], char* const envp[]) {
+    char buf[PATH_MAX];
+    const char* resolved = linx_translate_path(path, buf, sizeof(buf));
+    return linx_spawn_common(pid, resolved, file_actions, attrp, argv, envp);
+}
+
+int posix_spawnp(pid_t* pid, const char* file,
+                 const posix_spawn_file_actions_t* file_actions,
+                 const posix_spawnattr_t* attrp,
+                 char* const argv[], char* const envp[]) {
+    char resolved[PATH_MAX];
+    if (!resolve_in_path(file, resolved, sizeof(resolved))) {
+        return ENOENT;
+    }
+    return linx_spawn_common(pid, resolved, file_actions, attrp, argv, envp);
 }
