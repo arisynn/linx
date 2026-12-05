@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -17,7 +18,59 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <ucontext.h>
 #include <unistd.h>
+
+static void linx_crash_handler(int sig, siginfo_t* info, void* uctx) {
+    ucontext_t* uc = (ucontext_t*)uctx;
+    unsigned long pc = 0;
+    unsigned long lr = 0;
+    unsigned long sp = 0;
+#if defined(__aarch64__)
+    if (uc) {
+        pc = (unsigned long)uc->uc_mcontext.pc;
+        lr = (unsigned long)uc->uc_mcontext.regs[30];
+        sp = (unsigned long)uc->uc_mcontext.sp;
+    }
+#endif
+    Dl_info dli;
+    memset(&dli, 0, sizeof(dli));
+    dladdr((void*)pc, &dli);
+    Dl_info dli_lr;
+    memset(&dli_lr, 0, sizeof(dli_lr));
+    dladdr((void*)lr, &dli_lr);
+    char msg[1024];
+    int n = snprintf(
+        msg, sizeof(msg),
+        "\n[linx-crash] sig=%d code=%d addr=%p pc=0x%lx (%s:%s+0x%lx) lr=0x%lx (%s:%s) sp=0x%lx\n",
+        sig, info ? info->si_code : 0, info ? info->si_addr : NULL,
+        pc, dli.dli_fname ? dli.dli_fname : "?", dli.dli_sname ? dli.dli_sname : "?",
+        dli.dli_fbase ? (pc - (unsigned long)dli.dli_fbase) : 0UL,
+        lr, dli_lr.dli_fname ? dli_lr.dli_fname : "?", dli_lr.dli_sname ? dli_lr.dli_sname : "?",
+        sp);
+    if (n > 0) {
+        ssize_t ignored = write(2, msg, (size_t)n);
+        (void)ignored;
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+__attribute__((constructor))
+static void linx_vfs_init_debug(void) {
+    const char* dbg = getenv("LINX_DEBUG_CRASH");
+    if (dbg && dbg[0] == '1') {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = linx_crash_handler;
+        sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+        sigaction(SIGSEGV, &sa, NULL);
+        sigaction(SIGBUS, &sa, NULL);
+        sigaction(SIGILL, &sa, NULL);
+        sigaction(SIGABRT, &sa, NULL);
+        sigaction(SIGSYS, &sa, NULL);
+    }
+}
 
 #define RESOLVE_NEXT(ret_type, name, args)               \
     static ret_type (*real_##name) args = NULL;          \
@@ -926,11 +979,11 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
 
     // 2. Route Arch ARM64 glibc ELFs through $LINX_ROOTFS/lib/ld-linux-aarch64.so.1
     if (is_glibc_elf_needing_loader(resolved)) {
-        char ld_path[PATH_MAX];
-        char lib_path[PATH_MAX * 2];
-        char preload_path[PATH_MAX * 2];
+        char ld_path[512];
+        char lib_path[1536];
+        char preload_path[1024];
         snprintf(ld_path, sizeof(ld_path), "%s/lib/ld-linux-aarch64.so.1", rootfs);
-        snprintf(lib_path, sizeof(lib_path), "%s/lib:%s/usr/lib:%s/usr/lib/firefox",
+        snprintf(lib_path, sizeof(lib_path), "%s/usr/lib/firefox:%s/lib:%s/usr/lib",
                  rootfs, rootfs, rootfs);
         snprintf(preload_path, sizeof(preload_path), "%s/usr/lib/liblinx_vfs.so:%s/usr/lib/libandroid-shmem.so",
                  rootfs, rootfs);
@@ -956,7 +1009,7 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
         new_argv[idx] = NULL;
 
         // Guarantee essential Linx VFS env vars + accurate LINX_SELF_EXE (/proc/self/exe) survive child exec
-        char virtual_exe[PATH_MAX];
+        char virtual_exe[512];
         snprintf(virtual_exe, sizeof(virtual_exe), "%s", resolved);
         linx_untranslate_path(virtual_exe, sizeof(virtual_exe));
 
@@ -974,10 +1027,10 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
             }
         }
         char* new_envp[envc + 7];
-        char ev_rootfs[PATH_MAX + 16];
-        char ev_preload[PATH_MAX * 2 + 16];
-        char ev_libpath[PATH_MAX * 2 + 20];
-        char ev_selfexe[PATH_MAX + 16];
+        char ev_rootfs[544];
+        char ev_preload[1056];
+        char ev_libpath[1568];
+        char ev_selfexe[544];
         int eidx = 0;
         for (int i = 0; i < envc; ++i) {
             if (strncmp(src_env[i], "LINX_SELF_EXE=", 14) == 0) continue;
@@ -1148,11 +1201,11 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
     }
 
     if (is_glibc_elf_needing_loader(resolved)) {
-        char ld_path[PATH_MAX];
-        char lib_path[PATH_MAX * 2];
-        char preload_path[PATH_MAX * 2];
+        char ld_path[512];
+        char lib_path[1536];
+        char preload_path[1024];
         snprintf(ld_path, sizeof(ld_path), "%s/lib/ld-linux-aarch64.so.1", rootfs);
-        snprintf(lib_path, sizeof(lib_path), "%s/lib:%s/usr/lib:%s/usr/lib/firefox",
+        snprintf(lib_path, sizeof(lib_path), "%s/usr/lib/firefox:%s/lib:%s/usr/lib",
                  rootfs, rootfs, rootfs);
         snprintf(preload_path, sizeof(preload_path), "%s/usr/lib/liblinx_vfs.so:%s/usr/lib/libandroid-shmem.so",
                  rootfs, rootfs);
@@ -1171,7 +1224,7 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
         for (int i = 1; i < orig_argc; ++i) new_argv[idx++] = argv[i];
         new_argv[idx] = NULL;
 
-        char virtual_exe[PATH_MAX];
+        char virtual_exe[512];
         snprintf(virtual_exe, sizeof(virtual_exe), "%s", resolved);
         linx_untranslate_path(virtual_exe, sizeof(virtual_exe));
 
@@ -1188,10 +1241,10 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
             }
         }
         char* new_envp[envc + 7];
-        char ev_rootfs[PATH_MAX + 16];
-        char ev_preload[PATH_MAX * 2 + 16];
-        char ev_libpath[PATH_MAX * 2 + 20];
-        char ev_selfexe[PATH_MAX + 16];
+        char ev_rootfs[544];
+        char ev_preload[1056];
+        char ev_libpath[1568];
+        char ev_selfexe[544];
         int eidx = 0;
         for (int i = 0; i < envc; ++i) {
             if (strncmp(src_env[i], "LINX_SELF_EXE=", 14) == 0) continue;

@@ -19,12 +19,16 @@ export LIBGL_ALWAYS_SOFTWARE="0"
 export TU_DEBUG="noconform"
 
 # Android non-root blocks CLONE_NEWUSER; app remains isolated inside Android SELinux sandbox
+export GDK_BACKEND="x11"
 export MOZ_DISABLE_CONTENT_SANDBOX="1"
 export MOZ_DISABLE_RDD_SANDBOX="1"
 export MOZ_DISABLE_GMP_SANDBOX="1"
+export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX="1"
+export MOZ_DISABLE_UTILITY_SANDBOX="1"
 export MOZ_ENABLE_WAYLAND="0"
-export MOZ_X11_EGL="1"
-export MOZ_WEBRENDER="1"
+export MOZ_X11_EGL="${MOZ_X11_EGL:-0}"
+export MOZ_WEBRENDER="${MOZ_WEBRENDER:-1}"
+export NO_AT_BRIDGE="1"
 
 # Start session D-Bus if installed and not running
 if command -v dbus-daemon >/dev/null 2>&1 && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then

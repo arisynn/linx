@@ -20,7 +20,8 @@ done
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 "${FB_DIR}/Xvfb_screen0"
 
 # Start Xvfb with mmap-backed framebuffer directly readable by LinxSurfaceActivity JNI
-Xvfb :0 -screen 0 "${W}x${H}x24" -fbdir "${FB_DIR}" -ac -nolisten tcp >/tmp/linx_xvfb.log 2>&1 &
+# Disable MIT-SHM so GTK3/Firefox use direct Unix-socket XPutImage (avoids Android non-root SysV IPC mismatch)
+Xvfb :0 -screen 0 "${W}x${H}x24" -fbdir "${FB_DIR}" -ac -nolisten tcp -extension MIT-SHM >/tmp/linx_xvfb.log 2>&1 &
 XVFB_PID=$!
 echo "${XVFB_PID}" > /tmp/linx_xvfb.pid
 
