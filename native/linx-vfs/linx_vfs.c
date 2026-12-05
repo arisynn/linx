@@ -726,6 +726,11 @@ int bind(int sockfd, const struct sockaddr* addr, socklen_t addrlen) {
     return real_bind(sockfd, addr, addrlen);
 }
 
+// Android AArch64 seccomp blocks legacy accept() (#202) with SIGSYS and allows accept4() (#242)
+int accept(int sockfd, struct sockaddr* addr, socklen_t* addrlen) {
+    return accept4(sockfd, addr, addrlen, 0);
+}
+
 // --- Zero-PRoot ELF & Shebang execve() hook ---
 
 static int is_glibc_elf_needing_loader(const char* path) {
