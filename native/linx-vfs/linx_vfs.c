@@ -266,6 +266,61 @@ int symlinkat(const char* target, int newdirfd, const char* linkpath) {
     return real_symlinkat(target, newdirfd, linx_translate_path(linkpath, lbuf, sizeof(lbuf)));
 }
 
+static int fallback_copy_file(const char* src, const char* dst) {
+    RESOLVE_NEXT(int, open, (const char*, int, ...));
+    int in_fd = real_open(src, O_RDONLY);
+    if (in_fd < 0) return -1;
+    struct stat st;
+    mode_t mode = 0644;
+    if (fstat(in_fd, &st) == 0) mode = st.st_mode & 0777;
+    int out_fd = real_open(dst, O_WRONLY | O_CREAT | O_EXCL, mode);
+    if (out_fd < 0) {
+        int saved = errno;
+        close(in_fd);
+        errno = saved;
+        return -1;
+    }
+    char buf[8192];
+    ssize_t n;
+    while ((n = read(in_fd, buf, sizeof(buf))) > 0) {
+        if (write(out_fd, buf, (size_t)n) != n) {
+            close(in_fd);
+            close(out_fd);
+            unlink(dst);
+            errno = EIO;
+            return -1;
+        }
+    }
+    close(in_fd);
+    close(out_fd);
+    return 0;
+}
+
+int link(const char* oldpath, const char* newpath) {
+    RESOLVE_NEXT(int, link, (const char*, const char*));
+    char obuf[PATH_MAX], nbuf[PATH_MAX];
+    const char* o = linx_translate_path(oldpath, obuf, sizeof(obuf));
+    const char* n = linx_translate_path(newpath, nbuf, sizeof(nbuf));
+    int rc = real_link(o, n);
+    if (rc != 0 && (errno == EACCES || errno == EPERM)) {
+        return fallback_copy_file(o, n);
+    }
+    return rc;
+}
+
+int linkat(int olddirfd, const char* oldpath, int newdirfd, const char* newpath, int flags) {
+    RESOLVE_NEXT(int, linkat, (int, const char*, int, const char*, int));
+    char obuf[PATH_MAX], nbuf[PATH_MAX];
+    const char* o = linx_translate_path(oldpath, obuf, sizeof(obuf));
+    const char* n = linx_translate_path(newpath, nbuf, sizeof(nbuf));
+    int rc = real_linkat(olddirfd, o, newdirfd, n, flags);
+    if (rc != 0 && (errno == EACCES || errno == EPERM) &&
+        olddirfd == AT_FDCWD && newdirfd == AT_FDCWD) {
+        return fallback_copy_file(o, n);
+    }
+    return rc;
+}
+
 // --- AF_UNIX socket redirection (X11 / D-Bus / PulseAudio sockets in /tmp & /run) ---
 
 static int translate_unix_sockaddr(const struct sockaddr* addr, socklen_t addrlen,

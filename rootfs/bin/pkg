@@ -84,13 +84,15 @@ get_field() {
     done
 }
 
+declare -A SEEN_PKGS=()
+
 install_one() {
     local raw="$1"
     local pkg="${raw%%[><=]*}"
     if [ -z "${pkg}" ] || echo "${pkg}" | grep -qE "${SKIP_RE}"; then
         return 0
     fi
-    if grep -qx "${pkg}" "${INSTALLED_FILE}" 2>/dev/null; then
+    if [ -n "${SEEN_PKGS[$pkg]:-}" ] || grep -qx "${pkg}" "${INSTALLED_FILE}" 2>/dev/null; then
         return 0
     fi
 
@@ -108,7 +110,7 @@ install_one() {
     if echo "${real_name}" | grep -qE "${SKIP_RE}"; then
         return 0
     fi
-    if grep -qx "${real_name}" "${INSTALLED_FILE}" 2>/dev/null; then
+    if [ -n "${SEEN_PKGS[$real_name]:-}" ] || grep -qx "${real_name}" "${INSTALLED_FILE}" 2>/dev/null; then
         return 0
     fi
 
@@ -116,7 +118,8 @@ install_one() {
     filename=$(get_field "${dir}" "FILENAME" | head -n 1)
     [ -n "${filename}" ] || return 0
 
-    echo "${real_name}" >> "${INSTALLED_FILE}"
+    SEEN_PKGS["$pkg"]=1
+    SEEN_PKGS["$real_name"]=1
 
     local deps
     deps=$(get_field "${dir}" "DEPENDS" || true)
@@ -136,6 +139,8 @@ install_one() {
     tar --no-same-owner --warning=no-unknown-keyword \
         --exclude='.PKGINFO' --exclude='.MTREE' --exclude='.BUILDINFO' --exclude='.INSTALL' \
         -xf "${archive}" -C "${ROOTFS}" 2>/dev/null || true
+
+    echo "${real_name}" >> "${INSTALLED_FILE}"
 }
 
 configure_firefox_if_installed() {
