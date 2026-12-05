@@ -50,11 +50,19 @@ find_pkg_dir() {
             return 0
         fi
     done
-    # Fallback: resolve virtual PROVIDES (e.g. libfoo.so or sh)
+    # Fallback: resolve virtual PROVIDES strictly inside %PROVIDES% section of desc (never %DEPENDS%!)
     for repo in core extra; do
         [ -d "${DB_DIR}/${repo}" ] || continue
         local prov_file
-        prov_file=$(grep -rlE "^${name}([><=].*)?$" "${DB_DIR}/${repo}"/*/desc "${DB_DIR}/${repo}"/*/depends 2>/dev/null | head -n 1 || true)
+        prov_file=$(awk -v target="${name}" '
+            FNR == 1 { in_prov = 0 }
+            $0 == "%PROVIDES%" { in_prov = 1; next }
+            /^%/ { in_prov = 0; next }
+            in_prov {
+                sub(/[><=].*$/, "", $0)
+                if ($0 == target) { print FILENAME; exit 0 }
+            }
+        ' "${DB_DIR}/${repo}"/*/desc 2>/dev/null | head -n 1 || true)
         if [ -n "${prov_file}" ]; then
             echo "${repo}|$(dirname "${prov_file}")"
             return 0

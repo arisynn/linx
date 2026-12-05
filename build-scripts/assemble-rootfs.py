@@ -166,6 +166,17 @@ def patch_glibc_android_seccomp(rootfs: Path) -> None:
         (437, "openat2"),
         (439, "faccessat2"),
         (441, "epoll_pwait2"),
+        (449, "futex_waitv"),
+        (450, "set_mempolicy_home_node"),
+        (451, "cachestat"),
+        (452, "fchmodat2"),
+        (453, "map_shadow_stack"),
+        (454, "futex_wake"),
+        (455, "futex_wait"),
+        (456, "futex_requeue"),
+        (457, "statmount"),
+        (458, "listmount"),
+        (462, "mseal"),
     ]
     targets = {}
     for num, name in blocked:
