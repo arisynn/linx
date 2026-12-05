@@ -1,0 +1,90 @@
+name: Build Linx DirectGPU (Adreno Turnip KGSL) & X11 Bundle
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'native/linx-surface/**'
+      - 'rootfs/bin/linx-x11-start'
+      - 'build-scripts/assemble-gpu-x11.py'
+      - 'build-scripts/build-turnip-kgsl.sh'
+      - '.github/workflows/build-gpu.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-gpu-x11:
+    name: Build Turnip KGSL + linx-wm + X11 Bundle (AArch64)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install cross-compile & Mesa build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross \
+            meson ninja-build pkg-config bison flex \
+            python3 python3-mako python3-yaml python3-packaging \
+            glslang-tools zstd curl git ca-certificates
+
+      - name: Assemble Arch Linux ARM64 X11 + Mesa staging sysroot
+        run: |
+          set -euo pipefail
+          mkdir -p build/gpu-staging build/pkg-cache
+          python3 build-scripts/assemble-gpu-x11.py build/gpu-staging build/pkg-cache
+
+      - name: Cross-compile linx-wm (AArch64 XCB + XTest)
+        run: |
+          set -euo pipefail
+          SYSROOT="$(realpath build/gpu-staging)"
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra \
+            -Wl,-z,max-page-size=16384 \
+            -I"${SYSROOT}/usr/include" \
+            -L"${SYSROOT}/usr/lib" \
+            -Wl,-rpath-link,"${SYSROOT}/usr/lib" \
+            native/linx-surface/linx_wm.c \
+            -lxcb -lxcb-xtest -lxcb-keysyms \
+            -o "${SYSROOT}/usr/bin/linx-wm"
+          chmod 755 "${SYSROOT}/usr/bin/linx-wm"
+          file "${SYSROOT}/usr/bin/linx-wm"
+
+          cp rootfs/bin/linx-x11-start "${SYSROOT}/usr/bin/linx-x11-start"
+          chmod 755 "${SYSROOT}/usr/bin/linx-x11-start"
+
+      - name: Cross-compile Mesa Turnip KGSL (Direct /dev/kgsl-3d0 Adreno 750)
+        run: |
+          set -euo pipefail
+          bash build-scripts/build-turnip-kgsl.sh build/gpu-staging build/gpu-staging
+
+      - name: Strip headers/docs and pack linx-gpu-x11-adreno.tar.gz
+        run: |
+          set -euo pipefail
+          rm -rf build/gpu-staging/usr/include \
+                 build/gpu-staging/usr/share/doc \
+                 build/gpu-staging/usr/share/man \
+                 build/gpu-staging/usr/share/gtk-doc \
+                 build/gpu-staging/usr/lib/pkgconfig
+          mkdir -p dist
+          tar --hard-dereference --format=pax -czf dist/linx-gpu-x11-adreno.tar.gz -C build/gpu-staging .
+          (
+            cd dist
+            sha256sum linx-gpu-x11-adreno.tar.gz > sha256sums-gpu.txt
+            cat sha256sums-gpu.txt
+            ls -lh linx-gpu-x11-adreno.tar.gz
+          )
+
+      - name: Upload DirectGPU + X11 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linx-gpu-x11-adreno
+          path: |
+            dist/linx-gpu-x11-adreno.tar.gz
+            dist/sha256sums-gpu.txt
+          if-no-files-found: error

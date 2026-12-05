@@ -40,8 +40,7 @@ import dev.linx.app.runtime.LinxEnvironment
 import dev.linx.app.runtime.PerformanceProfile
 import dev.linx.app.runtime.RunningLinxApp
 import dev.linx.app.runtime.RuntimeInstaller
-import dev.linx.app.terminal.AnsiTerminalBuffer
-import dev.linx.app.terminal.TerminalLine
+import dev.linx.app.terminal.Vt100GridTerminal
 import dev.linx.app.ui.DiagnosticsScreen
 import dev.linx.app.ui.HomeScreen
 import dev.linx.app.ui.TerminalScreen
@@ -60,7 +59,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private lateinit var linxEnv: LinxEnvironment
-    private val terminalBuffer = AnsiTerminalBuffer()
+    private val terminalGrid = Vt100GridTerminal(initialRows = 32, initialCols = 80)
     private var ptySession: LinxPtySession? = null
 
     private var selectedTabState = mutableIntStateOf(0)
@@ -81,7 +80,7 @@ class MainActivity : ComponentActivity() {
                 var apps by remember { mutableStateOf(linxEnv.discoverApps()) }
                 val runningApps = remember { mutableStateListOf<RunningLinxApp>() }
 
-                var terminalLines by remember { mutableStateOf<List<TerminalLine>>(emptyList()) }
+                var terminalSnap by remember { mutableStateOf(terminalGrid.snapshot()) }
                 var shellRunning by remember { mutableStateOf(false) }
                 var shellLabel by remember { mutableStateOf("Linx Native PTY") }
                 var rootfsInstalled by remember { mutableStateOf(linxEnv.isRootfsInstalled()) }
@@ -101,34 +100,34 @@ class MainActivity : ComponentActivity() {
 
                 fun startOrRestartShell() {
                     ptySession?.stop()
-                    terminalBuffer.reset()
+                    terminalGrid.reset()
                     rootfsInstalled = linxEnv.isRootfsInstalled()
                     val banner = buildString {
-                        append("\u001B[1;36m=== LINX NATIVE TERMINAL (Zero-PRoot PTY) ===\u001B[0m\n")
-                        append("\u001B[32mRootFS:\u001B[0m ${if (rootfsInstalled) "Arch ARM64 glibc + liblinx_vfs.so (Active)" else "Slim Core M1 (/system/bin/sh)"}\n")
-                        append("\u001B[90mKetik 'uname -a', 'ldd --version', atau 'linx-pkg info'.\u001B[0m\n\n")
+                        append("\u001B[1;36m=== LINX FULL-TUI TERMINAL (Zero-PRoot PTY) ===\u001B[0m\r\n")
+                        append("\u001B[32mRootFS:\u001B[0m ${if (rootfsInstalled) "Arch ARM64 glibc + liblinx_vfs.so (Active)" else "Slim Core (/system/bin/sh)"}\r\n")
+                        append("\u001B[90mKetuk layar untuk mengetik langsung (mendukung agy, nano, htop, bash).\u001B[0m\r\n\r\n")
                     }
-                    terminalBuffer.append(banner)
-                    terminalLines = terminalBuffer.snapshot()
+                    terminalGrid.append(banner)
+                    terminalSnap = terminalGrid.snapshot()
 
                     val (cmd, args) = linxEnv.resolveShellCommand()
-                    shellLabel = if (rootfsInstalled) "Arch ARM64 bash (glibc)" else "Linx PTY (/system/bin/sh)"
+                    shellLabel = if (rootfsInstalled) "Arch ARM64 bash" else "Linx PTY"
 
                     lateinit var session: LinxPtySession
                     session = LinxPtySession(
                         onOutput = { chunk ->
                             if (ptySession !== session) return@LinxPtySession
-                            terminalBuffer.append(chunk)
-                            val snap = terminalBuffer.snapshot()
-                            runOnUiThread { terminalLines = snap }
+                            terminalGrid.append(chunk)
+                            val snap = terminalGrid.snapshot()
+                            runOnUiThread { terminalSnap = snap }
                         },
                         onExit = { code ->
                             if (ptySession !== session) return@LinxPtySession
-                            terminalBuffer.append("\n\u001B[33m[Process exited with code $code]\u001B[0m\n")
-                            val snap = terminalBuffer.snapshot()
+                            terminalGrid.append("\r\n\u001B[33m[Process exited with code $code]\u001B[0m\r\n")
+                            val snap = terminalGrid.snapshot()
                             runOnUiThread {
                                 shellRunning = false
-                                terminalLines = snap
+                                terminalSnap = snap
                                 runningApps.removeAll { it.id == "terminal" }
                             }
                         }
@@ -144,8 +143,8 @@ class MainActivity : ComponentActivity() {
                         args = args,
                         env = linxEnv.buildShellEnvironment(),
                         cwd = cwdDir,
-                        rows = 32,
-                        cols = 80
+                        rows = terminalGrid.rows,
+                        cols = terminalGrid.cols
                     )
                     shellRunning = started
                     if (started) {
@@ -288,17 +287,22 @@ class MainActivity : ComponentActivity() {
                                 onOpenDiagnostics = { selectedTab = 2 }
                             )
                             1 -> TerminalScreen(
-                                lines = terminalLines,
+                                snapshot = terminalSnap,
                                 isRunning = shellRunning,
                                 shellLabel = shellLabel,
                                 onSendInput = { text -> ptySession?.write(text) },
                                 onSendRawBytes = { bytes -> ptySession?.writeBytes(bytes) },
+                                onResize = { r, c ->
+                                    terminalGrid.resize(r, c)
+                                    ptySession?.resize(r, c)
+                                    terminalSnap = terminalGrid.snapshot()
+                                },
                                 onClear = {
-                                    terminalBuffer.reset()
-                                    terminalLines = terminalBuffer.snapshot()
+                                    terminalGrid.reset()
+                                    terminalSnap = terminalGrid.snapshot()
                                 },
                                 onRestart = { startOrRestartShell() },
-                                onCopyAll = { terminalBuffer.plainTextAll() }
+                                onCopyAll = { terminalGrid.plainTextAll() }
                             )
                             2 -> DiagnosticsScreen(
                                 probe = probeReport,

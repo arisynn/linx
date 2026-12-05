@@ -4,6 +4,7 @@ project(linx_engine LANGUAGES C CXX)
 add_library(linx_engine SHARED
     linx_probe.cpp
     linx_pty.cpp
+    linx_surface.cpp
 )
 
 target_compile_options(linx_engine PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
