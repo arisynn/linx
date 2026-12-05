@@ -151,8 +151,21 @@ def patch_glibc_android_seccomp(rootfs: Path) -> None:
     blocked = [
         (99, "set_robust_list"),
         (100, "get_robust_list"),
+        (143, "setregid"),
+        (144, "setgid"),
+        (145, "setreuid"),
+        (146, "setuid"),
+        (147, "setresuid"),
+        (149, "setresgid"),
+        (151, "setfsuid"),
+        (152, "setfsgid"),
+        (159, "setgroups"),
         (293, "rseq"),
         (435, "clone3"),
+        (436, "close_range"),
+        (437, "openat2"),
+        (439, "faccessat2"),
+        (441, "epoll_pwait2"),
     ]
     targets = {}
     for num, name in blocked:
@@ -316,6 +329,16 @@ def main() -> int:
         )
         (rootfs / "etc/nsswitch.conf").write_text(
             "passwd: files\ngroup: files\nhosts: files dns\n",
+            encoding="utf-8",
+        )
+        (rootfs / "etc/bash.bashrc").write_text(
+            'export PS1="\\[\\e[1;36m\\]linx\\[\\e[0m\\]:\\[\\e[1;32m\\]\\w\\[\\e[0m\\]\\$ "\n'
+            'alias ls="ls --color=auto"\n'
+            'alias ll="ls -la --color=auto"\n',
+            encoding="utf-8",
+        )
+        (rootfs / "home/linx/.bashrc").write_text(
+            'source /etc/bash.bashrc\n',
             encoding="utf-8",
         )
         (rootfs / "var/lib/linx-pkg/installed.txt").write_text(
