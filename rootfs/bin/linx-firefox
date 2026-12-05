@@ -2,27 +2,28 @@
 # linx-firefox — Launches Firefox Desktop ARM64 with ARM64 NEON WebRender + EWMH widescreen UX
 set -euo pipefail
 
+ROOTFS="${LINX_ROOTFS:-/data/user/0/dev.linx.app/files/rootfs}"
 export DISPLAY="${DISPLAY:-:0}"
-export HOME="/home/linx"
-export XDG_CONFIG_HOME="/home/linx/.config"
-export XDG_CACHE_HOME="/home/linx/.cache"
-export XDG_RUNTIME_DIR="/tmp/xdg-runtime"
-mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" "${XDG_RUNTIME_DIR}" /home/linx/Downloads
+export HOME="${ROOTFS}/home/linx"
+export TMPDIR="${ROOTFS}/tmp"
+export XDG_CONFIG_HOME="${HOME}/.config"
+export XDG_CACHE_HOME="${HOME}/.cache"
+export XDG_RUNTIME_DIR="${TMPDIR}/xdg-runtime"
+mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" "${XDG_RUNTIME_DIR}" "${HOME}/Downloads"
 chmod 700 "${XDG_RUNTIME_DIR}"
 
 # Never export glibc LD_PRELOAD/LD_LIBRARY_PATH or broken Xvfb Zink GLX overrides into environment
-unset LD_PRELOAD LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER MOZ_WEBRENDER
+unset LD_PRELOAD LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER MOZ_WEBRENDER MOZ_DISABLE_CONTENT_SANDBOX
 
 # Keep Vulkan ICD ready for WebGPU / Vulkan compute on Adreno 750 Turnip KGSL
 export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
 export TU_DEBUG="noconform"
 export LIBGL_DRI3_DISABLE="1"
 
-# GTK3 + Firefox X11 zero-sandbox setup (isolated inside Android app SELinux sandbox)
+# GTK3 + Firefox X11 zero-sandbox setup (disabled cleanly via security.sandbox.*.level=0 to avoid warning bar)
 export GDK_BACKEND="x11"
 export GDK_RENDERING="image"
 export MOZ_GTK_TITLEBAR_DECORATION="client"
-export MOZ_DISABLE_CONTENT_SANDBOX="1"
 export MOZ_DISABLE_RDD_SANDBOX="1"
 export MOZ_DISABLE_GMP_SANDBOX="1"
 export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX="1"
@@ -85,8 +86,14 @@ user_pref("gfx.x11-egl.force-disabled", true);
 user_pref("widget.dmabuf.enabled", false);
 user_pref("layers.acceleration.disabled", false);
 user_pref("media.ffmpeg.vaapi.enabled", false);
+user_pref("security.sandbox.content.level", 0);
+user_pref("security.sandbox.rdd.level", 0);
+user_pref("security.sandbox.socket.process.level", 0);
+user_pref("security.sandbox.utility.level", 0);
+user_pref("security.sandbox.gmp.level", 0);
+user_pref("security.sandbox.warn_unprivileged_namespaces", false);
 user_pref("browser.tabs.inTitlebar", 1);
-user_pref("layout.css.devPixelsPerPx", "1.25");
+user_pref("layout.css.devPixelsPerPx", "1.1");
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.aboutwelcome.enabled", false);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
@@ -106,8 +113,14 @@ pref("gfx.x11-egl.force-disabled", true);
 pref("widget.dmabuf.enabled", false);
 pref("layers.acceleration.disabled", false);
 pref("media.ffmpeg.vaapi.enabled", false);
+pref("security.sandbox.content.level", 0);
+pref("security.sandbox.rdd.level", 0);
+pref("security.sandbox.socket.process.level", 0);
+pref("security.sandbox.utility.level", 0);
+pref("security.sandbox.gmp.level", 0);
+pref("security.sandbox.warn_unprivileged_namespaces", false);
 pref("browser.tabs.inTitlebar", 1);
-pref("layout.css.devPixelsPerPx", "1.25");
+pref("layout.css.devPixelsPerPx", "1.1");
 pref("browser.shell.checkDefaultBrowser", false);
 pref("browser.aboutwelcome.enabled", false);
 pref("browser.startup.homepage_override.mstone", "ignore");

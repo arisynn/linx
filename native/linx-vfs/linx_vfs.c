@@ -804,7 +804,13 @@ char* getcwd(char* buf, size_t size) {
     RESOLVE_NEXT(char*, getcwd, (char*, size_t));
     char* res = real_getcwd(buf, size);
     if (res) {
-        linx_untranslate_path(res, size ? size : strlen(res) + 1);
+        const char* home = getenv("HOME");
+        const char* rootfs = linx_get_rootfs();
+        // When HOME already uses real host rootfs path (for unified Go/agy + glibc compatibility),
+        // keep getcwd() in real path too so bash \w prompt still displays "~" cleanly!
+        if (!(home && rootfs && strncmp(home, rootfs, strlen(rootfs)) == 0)) {
+            linx_untranslate_path(res, size ? size : strlen(res) + 1);
+        }
     }
     return res;
 }

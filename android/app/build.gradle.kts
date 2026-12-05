@@ -16,8 +16,8 @@ android {
         minSdk = 26
         // targetSdk 28 enables SELinux untrusted_app_27 execve() from private app files (no root / no PRoot)
         targetSdk = 28
-        versionCode = 9
-        versionName = "0.5.0"
+        versionCode = 10
+        versionName = "0.5.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -98,7 +98,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("gz", "dex")
+        noCompress += listOf("tar.gz")
     }
 
     lint {
@@ -122,6 +122,8 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     testImplementation(libs.junit)
 }

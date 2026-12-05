@@ -48,11 +48,14 @@ import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -225,7 +228,7 @@ class LinxSurfaceActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun LinxSurfaceScreen(
     activeAppName: String,
@@ -294,8 +297,16 @@ private fun LinxSurfaceScreen(
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     var waitSeconds by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(inputMode) {
+    LaunchedEffect(inputMode, x11Active, fbWidth, fbHeight, viewWidth, viewHeight) {
         controller.mode = inputMode
+        if (inputMode == InputMode.TRACKPAD && x11Active) {
+            // Track directly in X11 framebuffer coordinates so Portrait borders never create deadzones!
+            controller.updateSurfaceSize(fbWidth.toFloat(), fbHeight.toFloat())
+        } else {
+            controller.updateSurfaceSize(viewWidth, viewHeight)
+        }
+        cursorX = controller.cursorX
+        cursorY = controller.cursorY
     }
 
     LaunchedEffect(hudInteractionTick, showAppSwitcher, keyboardVisible, x11Active) {
@@ -432,11 +443,17 @@ private fun LinxSurfaceScreen(
     }
 
     fun mapToX11X(sx: Float): Int {
+        if (inputMode == InputMode.TRACKPAD && x11Active) {
+            return sx.roundToInt().coerceIn(0, fbWidth - 1)
+        }
         val relX = (sx - texLeft) / texWidth.coerceAtLeast(1f)
         return (relX * fbWidth).roundToInt().coerceIn(0, fbWidth - 1)
     }
 
     fun mapToX11Y(sy: Float): Int {
+        if (inputMode == InputMode.TRACKPAD && x11Active) {
+            return sy.roundToInt().coerceIn(0, fbHeight - 1)
+        }
         val relY = (sy - texTop) / texHeight.coerceAtLeast(1f)
         return (relY * fbHeight).roundToInt().coerceIn(0, fbHeight - 1)
     }
@@ -524,9 +541,6 @@ private fun LinxSurfaceScreen(
             .onSizeChanged { sz ->
                 viewWidth = sz.width.toFloat()
                 viewHeight = sz.height.toFloat()
-                controller.updateSurfaceSize(viewWidth, viewHeight)
-                cursorX = controller.cursorX
-                cursorY = controller.cursorY
             }
     ) {
         // Hidden 1dp native Android IME receiver (IME_FLAG_NO_FULLSCREEN — zero white box in Landscape!)
@@ -600,9 +614,9 @@ private fun LinxSurfaceScreen(
                 }
         )
 
-        // LAYER 3: Non-interactive Cursor & Standby Grid Canvas
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            if (!x11Active) {
+        // LAYER 3: Standby Grid Canvas (when X11 not running; when X11 is live, use 100% native X11/Firefox cursor!)
+        if (!x11Active) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
                 val spacing = (56f * zoomScale).coerceIn(24f, 140f)
                 var gx = scrollOffsetX % spacing
                 while (gx < size.width) {
@@ -614,29 +628,16 @@ private fun LinxSurfaceScreen(
                     drawLine(Color(0xFF152032), Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
                     gy += spacing
                 }
-            }
-
-            if (isDragging) {
-                drawCircle(
-                    color = LinxColors.Cyan.copy(alpha = 0.25f),
-                    radius = 26f,
-                    center = Offset(cursorX, cursorY)
-                )
-            }
-
-            if (inputMode == InputMode.TRACKPAD) {
-                val cursorPath = Path().apply {
-                    moveTo(cursorX, cursorY)
-                    lineTo(cursorX, cursorY + 32f)
-                    lineTo(cursorX + 8.5f, cursorY + 24.5f)
-                    lineTo(cursorX + 15f, cursorY + 37f)
-                    lineTo(cursorX + 19.5f, cursorY + 34.5f)
-                    lineTo(cursorX + 13f, cursorY + 22f)
-                    lineTo(cursorX + 23.5f, cursorY + 22f)
-                    close()
+                if (isDragging) {
+                    drawCircle(
+                        color = LinxColors.Cyan.copy(alpha = 0.25f),
+                        radius = 22f,
+                        center = Offset(cursorX, cursorY)
+                    )
                 }
-                drawPath(cursorPath, color = Color.White)
-                drawPath(cursorPath, color = Color(0xFF0A0D12), style = Stroke(width = 2.2f))
+                // Subtle standby dot only when X11 is offline
+                drawCircle(color = Color.White, radius = 6f, center = Offset(cursorX, cursorY))
+                drawCircle(color = Color(0xFF0A0D12), radius = 6f, center = Offset(cursorX, cursorY), style = Stroke(width = 2f))
             }
         }
 
@@ -955,80 +956,84 @@ private fun LinxSurfaceScreen(
                     )
                 }
             } else {
-                val pillAlpha = if (hudActive || keyboardVisible || showAppSwitcher) 0.95f else 0.42f
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = LinxColors.Surface.copy(alpha = pillAlpha),
-                    border = BorderStroke(0.8.dp, LinxColors.Border.copy(alpha = pillAlpha))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                val pillAlpha = if (hudActive || keyboardVisible || showAppSwitcher) 0.94f else 0.40f
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = LinxColors.Surface.copy(alpha = pillAlpha),
+                        border = BorderStroke(0.8.dp, LinxColors.Border.copy(alpha = pillAlpha))
                     ) {
-                        PillAction(
-                            icon = if (inputMode == InputMode.TRACKPAD) Icons.Rounded.Mouse else Icons.Rounded.TouchApp,
-                            label = if (inputMode == InputMode.TRACKPAD) "Trackpad" else "Touch",
-                            highlighted = inputMode == InputMode.TRACKPAD
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            hudInteractionTick++
-                            inputMode = if (inputMode == InputMode.TRACKPAD) InputMode.DIRECT_TOUCH else InputMode.TRACKPAD
-                        }
-                        PillAction(
-                            icon = Icons.Rounded.Keyboard,
-                            label = "Keys",
-                            highlighted = keyboardVisible
-                        ) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            hudInteractionTick++
-                            showAppSwitcher = false
-                            keyboardVisible = !keyboardVisible
-                            if (keyboardVisible) x11InputViewRef?.showKeyboard() else x11InputViewRef?.hideKeyboard()
-                        }
-                        PillAction(
-                            icon = Icons.Rounded.Apps,
-                            label = "Apps",
-                            highlighted = showAppSwitcher
-                        ) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            hudInteractionTick++
-                            if (keyboardVisible) {
-                                keyboardVisible = false
-                                x11InputViewRef?.hideKeyboard()
-                            }
-                            showAppSwitcher = !showAppSwitcher
-                        }
-                        PillAction(
-                            icon = Icons.Rounded.ScreenRotation,
-                            label = if (isLandscape) "Portrait" else "Landscape"
-                        ) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            hudInteractionTick++
-                            isLandscape = !isLandscape
-                        }
-                        PillAction(
-                            icon = Icons.Rounded.Home,
-                            label = "Home"
-                        ) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onGoHome()
-                        }
-                        Surface(
-                            onClick = {
+                            PillAction(
+                                icon = if (inputMode == InputMode.TRACKPAD) Icons.Rounded.Mouse else Icons.Rounded.TouchApp,
+                                label = if (inputMode == InputMode.TRACKPAD) "Trackpad" else "Touch",
+                                highlighted = inputMode == InputMode.TRACKPAD
+                            ) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                hudInteractionTick++
+                                inputMode = if (inputMode == InputMode.TRACKPAD) InputMode.DIRECT_TOUCH else InputMode.TRACKPAD
+                            }
+                            PillAction(
+                                icon = Icons.Rounded.Keyboard,
+                                label = "Keys",
+                                highlighted = keyboardVisible
+                            ) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                hudInteractionTick++
                                 showAppSwitcher = false
-                                pillCollapsed = true
-                            },
-                            shape = CircleShape,
-                            color = Color.Transparent
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ExpandMore,
-                                contentDescription = "Minimize Bar",
-                                tint = LinxColors.TextSecondary,
-                                modifier = Modifier.padding(7.dp).size(17.dp)
-                            )
+                                keyboardVisible = !keyboardVisible
+                                if (keyboardVisible) x11InputViewRef?.showKeyboard() else x11InputViewRef?.hideKeyboard()
+                            }
+                            PillAction(
+                                icon = Icons.Rounded.Apps,
+                                label = "Apps",
+                                highlighted = showAppSwitcher
+                            ) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                hudInteractionTick++
+                                if (keyboardVisible) {
+                                    keyboardVisible = false
+                                    x11InputViewRef?.hideKeyboard()
+                                }
+                                showAppSwitcher = !showAppSwitcher
+                            }
+                            PillAction(
+                                icon = Icons.Rounded.ScreenRotation,
+                                label = if (isLandscape) "Portrait" else "Wide"
+                            ) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                hudInteractionTick++
+                                isLandscape = !isLandscape
+                            }
+                            PillAction(
+                                icon = Icons.Rounded.Home,
+                                label = "Home"
+                            ) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onGoHome()
+                            }
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showAppSwitcher = false
+                                    pillCollapsed = true
+                                },
+                                shape = CircleShape,
+                                color = Color.Transparent
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ExpandMore,
+                                    contentDescription = "Minimize Bar",
+                                    tint = LinxColors.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp).size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1044,23 +1049,27 @@ private fun ShortcutKeyChip(
     onClick: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
-    Surface(
-        onClick = {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onClick()
-        },
-        shape = RoundedCornerShape(8.dp),
-        color = if (active) LinxColors.Cyan.copy(alpha = 0.22f) else LinxColors.SurfaceElevated,
-        border = BorderStroke(0.7.dp, if (active) LinxColors.Cyan else LinxColors.Border)
-    ) {
-        Text(
-            text = label,
-            color = if (active) LinxColors.Cyan else LinxColors.TextPrimary,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-        )
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+        Surface(
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+            shape = RoundedCornerShape(8.dp),
+            color = if (active) LinxColors.Cyan.copy(alpha = 0.22f) else LinxColors.SurfaceElevated,
+            border = BorderStroke(0.7.dp, if (active) LinxColors.Cyan else LinxColors.Border)
+        ) {
+            Text(
+                text = label,
+                color = if (active) LinxColors.Cyan else LinxColors.TextPrimary,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+            )
+        }
     }
 }
 
@@ -1077,12 +1086,19 @@ private fun PillAction(
         color = if (highlighted) LinxColors.Cyan.copy(alpha = 0.18f) else Color.Transparent
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, label, tint = if (highlighted) LinxColors.Cyan else LinxColors.TextPrimary, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(label, color = if (highlighted) LinxColors.Cyan else LinxColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            Icon(icon, label, tint = if (highlighted) LinxColors.Cyan else LinxColors.TextPrimary, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                color = if (highlighted) LinxColors.Cyan else LinxColors.TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }

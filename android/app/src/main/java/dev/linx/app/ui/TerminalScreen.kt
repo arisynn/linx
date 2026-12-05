@@ -128,7 +128,7 @@ fun TerminalScreen(
     var lastAltTapMs by remember { mutableLongStateOf(0L) }
     var lastShiftTapMs by remember { mutableLongStateOf(0L) }
 
-    var fontSizeSp by remember { mutableFloatStateOf(12f) }
+    var fontSizeSp by remember { mutableFloatStateOf(dev.linx.app.runtime.LinxSessionManager.terminalFontSizeSp.value) }
     var scrollOffsetLines by remember { mutableFloatStateOf(0f) }
     var keepScreenOn by remember { mutableStateOf(false) }
 
@@ -141,10 +141,15 @@ fun TerminalScreen(
     var detectedUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var toastBanner by remember { mutableStateOf<String?>(null) }
 
-    var viewWidthPx by remember { mutableFloatStateOf(1080f) }
-    var viewHeightPx by remember { mutableFloatStateOf(1200f) }
+    // Start at 0f (unmeasured) so leaving/re-entering Terminal NEVER sends fake 1080x1200 SIGWINCH to TUIs like agy!
+    var viewWidthPx by remember { mutableFloatStateOf(0f) }
+    var viewHeightPx by remember { mutableFloatStateOf(0f) }
     var lastRows by remember { mutableIntStateOf(snapshot.rows) }
     var lastCols by remember { mutableIntStateOf(snapshot.cols) }
+
+    LaunchedEffect(fontSizeSp) {
+        dev.linx.app.runtime.LinxSessionManager.setTerminalFontSizeSp(fontSizeSp)
+    }
 
     val textSizePx = with(density) { fontSizeSp.sp.toPx() }
     val textPaint = remember(textSizePx) {
@@ -173,8 +178,10 @@ fun TerminalScreen(
         }
     }
 
-    // Recalculate terminal rows/cols whenever viewport or font size changes
+    // Debounced resize: ignores unmeasured 0px frames and transient rotation/tab-switch states so agy TUI stays clean!
     LaunchedEffect(viewWidthPx, viewHeightPx, cellWidth, cellHeight) {
+        if (viewWidthPx <= 32f || viewHeightPx <= 32f) return@LaunchedEffect
+        delay(140L)
         val padPx = with(density) { 8.dp.toPx() }
         val newCols = floor((viewWidthPx - padPx * 2) / cellWidth).toInt().coerceIn(24, 240)
         val newRows = floor((viewHeightPx - padPx * 2) / cellHeight).toInt().coerceIn(8, 120)

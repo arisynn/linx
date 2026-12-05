@@ -3,10 +3,12 @@ package dev.linx.app
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import rikka.shizuku.Shizuku
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -110,10 +112,30 @@ class MainActivity : ComponentActivity() {
                 var rootfsInstalled by remember { mutableStateOf(linxEnv.isRootfsInstalled()) }
                 var storageGranted by remember { mutableStateOf(linxEnv.hasAllFilesAccess()) }
                 var shizukuInstalled by remember { mutableStateOf(linxEnv.isShizukuInstalled()) }
+                var shizukuAuthorized by remember { mutableStateOf(checkShizukuAuthorized()) }
                 var rishReady by remember { mutableStateOf(linxEnv.isRishReady()) }
                 var audioActive by remember { mutableStateOf(LinxAudioBridge.nativeIsRunning()) }
                 var installStatusText by remember { mutableStateOf("") }
                 var isInstallingBundle by remember { mutableStateOf(false) }
+
+                DisposableEffect(Unit) {
+                    val permListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+                        shizukuAuthorized = grantResult == PackageManager.PERMISSION_GRANTED
+                    }
+                    val binderListener = Shizuku.OnBinderReceivedListener {
+                        shizukuAuthorized = checkShizukuAuthorized()
+                    }
+                    runCatching {
+                        Shizuku.addRequestPermissionResultListener(permListener)
+                        Shizuku.addBinderReceivedListenerSticky(binderListener)
+                    }
+                    onDispose {
+                        runCatching {
+                            Shizuku.removeRequestPermissionResultListener(permListener)
+                            Shizuku.removeBinderReceivedListener(binderListener)
+                        }
+                    }
+                }
 
                 val legacyStoragePermLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -149,15 +171,28 @@ class MainActivity : ComponentActivity() {
                 }
 
                 fun openShizukuOrConnectRish() {
-                    if (linxEnv.isShizukuInstalled()) {
-                        selectedTab = 1
-                        LinxSessionManager.writeInput("rish -c 'id && uname -a'\r")
-                    } else {
+                    if (!linxEnv.isShizukuInstalled()) {
                         runCatching {
-                            val market = Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/"))
-                            startActivity(market)
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/")))
                         }
+                        return
                     }
+                    val binderReady = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+                    if (binderReady && !checkShizukuAuthorized()) {
+                        runCatching { Shizuku.requestPermission(1001) }
+                        return
+                    }
+                    if (!binderReady) {
+                        // Shizuku service not started yet — open Shizuku app so user can start it
+                        runCatching {
+                            val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                            if (launch != null) startActivity(launch)
+                        }
+                        return
+                    }
+                    shizukuAuthorized = true
+                    selectedTab = 1
+                    LinxSessionManager.writeInput("rish -c 'id && uname -a'\r")
                 }
 
                 fun openShizukuApp() {
@@ -172,6 +207,7 @@ class MainActivity : ComponentActivity() {
                         if (event == Lifecycle.Event.ON_RESUME) {
                             storageGranted = linxEnv.hasAllFilesAccess()
                             shizukuInstalled = linxEnv.isShizukuInstalled()
+                            shizukuAuthorized = checkShizukuAuthorized()
                             rishReady = linxEnv.isRishReady()
                             rootfsInstalled = linxEnv.isRootfsInstalled()
                             apps = linxEnv.discoverApps()
@@ -430,6 +466,7 @@ class MainActivity : ComponentActivity() {
                                 rootfsInstalled = rootfsInstalled,
                                 storageGranted = storageGranted,
                                 shizukuInstalled = shizukuInstalled,
+                                shizukuAuthorized = shizukuAuthorized,
                                 rishReady = rishReady,
                                 audioActive = audioActive,
                                 installStatusText = installStatusText,
@@ -471,6 +508,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun checkShizukuAuthorized(): Boolean {
+        return runCatching {
+            Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
     }
 
     override fun onNewIntent(intent: Intent) {

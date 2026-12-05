@@ -53,6 +53,7 @@ fun DiagnosticsScreen(
     rootfsInstalled: Boolean,
     storageGranted: Boolean,
     shizukuInstalled: Boolean,
+    shizukuAuthorized: Boolean,
     rishReady: Boolean,
     audioActive: Boolean,
     installStatusText: String,
@@ -202,11 +203,11 @@ fun DiagnosticsScreen(
             InfoRow(
                 label = "Shizuku (rish)",
                 value = when {
-                    shizukuInstalled && rishReady -> "Ready (rish available)"
-                    shizukuInstalled -> "Shizuku installed"
+                    shizukuAuthorized && rishReady -> "Authorized · rish active"
+                    shizukuInstalled -> "Installed · Tap Authorize"
                     else -> "Shizuku app not installed"
                 },
-                healthy = shizukuInstalled && rishReady
+                healthy = shizukuAuthorized && rishReady
             )
             Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -217,7 +218,11 @@ fun DiagnosticsScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        text = if (shizukuInstalled) "Test rish Shell" else "Get Shizuku",
+                        text = when {
+                            shizukuAuthorized -> "Test rish Shell"
+                            shizukuInstalled -> "Authorize Shizuku"
+                            else -> "Get Shizuku"
+                        },
                         color = LinxColors.Cyan,
                         fontSize = 12.5.sp
                     )

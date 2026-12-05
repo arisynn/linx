@@ -198,11 +198,11 @@ class LinxEnvironment(private val appContext: Context) {
             export LINX_HOME="${'$'}{FILES_DIR}"
             export LINX_ROOTFS="${'$'}{ROOTFS}"
             export LINX_BIN="${'$'}{BIN_DIR}"
-            export HOME="/home/linx"
-            export TMPDIR="/tmp"
+            export HOME="${'$'}{ROOTFS}/home/linx"
+            export TMPDIR="${'$'}{ROOTFS}/tmp"
             export DISPLAY="${'$'}{DISPLAY:-:0}"
             export LANG="C.UTF-8"
-            export PATH="/home/linx/.local/bin:/usr/local/bin:/usr/bin:/bin:${'$'}{BIN_DIR}:/system/bin:/system/xbin"
+            export PATH="${'$'}{ROOTFS}/home/linx/.local/bin:/home/linx/.local/bin:/usr/local/bin:/usr/bin:/bin:${'$'}{BIN_DIR}:/system/bin:/system/xbin"
             export GLIBC_TUNABLES="glibc.pthread.rseq=0"
             export SSL_CERT_FILE="${'$'}{ROOTFS}/etc/ssl/certs/ca-certificates.crt"
             FIRST_LINE="${'$'}(head -n 1 "${'$'}{TARGET}" 2>/dev/null || true)"
@@ -299,9 +299,11 @@ class LinxEnvironment(private val appContext: Context) {
     fun buildShellEnvironment(): Array<String> {
         ensureDirectories()
         val rootfsReady = isRootfsInstalled()
+        val realHome = File(rootfsDir, "home/linx").apply { mkdirs() }.absolutePath
+        val realTmp = File(rootfsDir, "tmp").apply { mkdirs() }.absolutePath
         val path = buildString {
             if (rootfsReady) {
-                append("/home/linx/.local/bin:/usr/local/bin:/usr/bin:/bin:")
+                append("$realHome/.local/bin:/home/linx/.local/bin:/usr/local/bin:/usr/bin:/bin:")
             }
             append(privateBinDir.absolutePath)
             append(":/system/bin:/system/xbin")
@@ -314,8 +316,8 @@ class LinxEnvironment(private val appContext: Context) {
         return arrayOf(
             "TERM=xterm-256color",
             "COLORTERM=truecolor",
-            "HOME=${if (rootfsReady) "/home/linx" else homeDir.absolutePath}",
-            "TMPDIR=${if (rootfsReady) "/tmp" else tmpDir.absolutePath}",
+            "HOME=${if (rootfsReady) realHome else homeDir.absolutePath}",
+            "TMPDIR=${if (rootfsReady) realTmp else tmpDir.absolutePath}",
             "SHELL=$shellPath",
             "USER=linx",
             "LOGNAME=linx",

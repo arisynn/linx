@@ -34,6 +34,13 @@ object LinxSessionManager {
     private val _shellLabel = MutableStateFlow("sh")
     val shellLabel: StateFlow<String> = _shellLabel.asStateFlow()
 
+    private val _terminalFontSizeSp = MutableStateFlow(12f)
+    val terminalFontSizeSp: StateFlow<Float> = _terminalFontSizeSp.asStateFlow()
+
+    fun setTerminalFontSizeSp(size: Float) {
+        _terminalFontSizeSp.value = size.coerceIn(8f, 24f)
+    }
+
     private fun scheduleSnapshotPublish() {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - lastPublishMs >= 16L) {
