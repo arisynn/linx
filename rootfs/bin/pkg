@@ -6,10 +6,11 @@ ROOTFS="${LINX_ROOTFS:-/data/data/dev.linx.app/files/rootfs}"
 CACHE_DIR="${ROOTFS}/var/cache/linx-pkg"
 DB_DIR="${ROOTFS}/var/lib/linx-pkg"
 INSTALLED_FILE="${DB_DIR}/installed.txt"
+VERSIONS_FILE="${DB_DIR}/versions.txt"
 MIRROR="${LINX_MIRROR:-http://mirror.archlinuxarm.org/aarch64}"
 
 mkdir -p "${CACHE_DIR}" "${DB_DIR}"
-touch "${INSTALLED_FILE}"
+touch "${INSTALLED_FILE}" "${VERSIONS_FILE}"
 
 SKIP_RE="^(systemd|systemd-sysvcompat|linux-aarch64|linux-api-headers|dbus-broker|dbus-broker-units|shadow|pam|pambase|util-linux|vulkan-swrast)$"
 
@@ -141,10 +142,13 @@ install_one() {
         -xf "${archive}" -C "${ROOTFS}" 2>/dev/null || true
 
     echo "${real_name}" >> "${INSTALLED_FILE}"
+    grep -v "^${real_name}=" "${VERSIONS_FILE}" > "${VERSIONS_FILE}.tmp" 2>/dev/null || true
+    echo "${real_name}=${filename}" >> "${VERSIONS_FILE}.tmp"
+    mv "${VERSIONS_FILE}.tmp" "${VERSIONS_FILE}"
 }
 
 configure_firefox_if_installed() {
-    if [ -x "${ROOTFS}/usr/bin/firefox" ]; then
+    if [ -x "${ROOTFS}/usr/lib/firefox/firefox" ] || [ -x "${ROOTFS}/usr/bin/firefox" ]; then
         mkdir -p "${ROOTFS}/usr/lib/firefox/defaults/pref"
         cat > "${ROOTFS}/usr/lib/firefox/defaults/pref/linx-prefs.js" <<'JSEOF'
 pref("gfx.webrender.all", true);
@@ -169,12 +173,27 @@ case "${cmd}" in
     upgrade)
         update_db
         if [ -s "${INSTALLED_FILE}" ]; then
-            echo "Checking installed packages..."
+            echo "Checking installed packages for updates (delta-only)..."
+            upgraded=0
             mapfile -t current_pkgs < <(sort -u "${INSTALLED_FILE}")
-            : > "${INSTALLED_FILE}"
             for p in "${current_pkgs[@]}"; do
-                install_one "${p}"
+                found=$(find_pkg_dir "${p}" || true)
+                [ -n "${found}" ] || continue
+                dir="${found#*|}"
+                latest_fn=$(get_field "${dir}" "FILENAME" | head -n 1)
+                cur_fn=$(grep "^${p}=" "${VERSIONS_FILE}" 2>/dev/null | head -n 1 | cut -d= -f2- || true)
+                if [ -n "${latest_fn}" ] && [ "${latest_fn}" != "${cur_fn}" ]; then
+                    grep -vx "${p}" "${INSTALLED_FILE}" > "${INSTALLED_FILE}.tmp" 2>/dev/null || true
+                    mv "${INSTALLED_FILE}.tmp" "${INSTALLED_FILE}"
+                    install_one "${p}"
+                    upgraded=$((upgraded + 1))
+                fi
             done
+            if [ "${upgraded}" -eq 0 ]; then
+                echo "All installed packages are already up to date."
+            else
+                echo "Upgraded ${upgraded} package(s)."
+            fi
         fi
         configure_firefox_if_installed
         echo "Upgrade complete."
@@ -193,7 +212,7 @@ case "${cmd}" in
         [ -d "${DB_DIR}/core" ] || update_db
         for p in "$@"; do
             if [ "${p}" = "firefox" ]; then
-                for dep_extra in systemd-libs dbus gtk3 noto-fonts alsa-lib firefox; do
+                for dep_extra in systemd-libs dbus gtk3 ttf-dejavu alsa-lib firefox; do
                     install_one "${dep_extra}"
                 done
             else

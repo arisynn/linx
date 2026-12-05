@@ -9,14 +9,20 @@ FB_DIR="${HOME_BASE}/tmp/fb"
 mkdir -p "${FB_DIR}" "${HOME_BASE}/tmp" /tmp/.X11-unix /var/lib/xkb
 chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 
-# Stop any stale Xvfb/linx-wm
-pkill -f "Xvfb :0" 2>/dev/null || true
-pkill -f "linx-wm" 2>/dev/null || true
+# Stop any stale Xvfb/linx-wm using PID files (zero external procps dependency)
+for pidf in /tmp/linx_wm.pid /tmp/linx_xvfb.pid; do
+    if [ -f "${pidf}" ]; then
+        OLD_PID="$(cat "${pidf}" 2>/dev/null || true)"
+        [ -n "${OLD_PID}" ] && kill "${OLD_PID}" 2>/dev/null || true
+        rm -f "${pidf}"
+    fi
+done
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 "${FB_DIR}/Xvfb_screen0"
 
 # Start Xvfb with mmap-backed framebuffer directly readable by LinxSurfaceActivity JNI
 Xvfb :0 -screen 0 "${W}x${H}x24" -fbdir "${FB_DIR}" -ac -nolisten tcp >/tmp/linx_xvfb.log 2>&1 &
 XVFB_PID=$!
+echo "${XVFB_PID}" > /tmp/linx_xvfb.pid
 
 for _ in $(seq 1 40); do
     if [ -f "${FB_DIR}/Xvfb_screen0" ]; then
@@ -34,5 +40,6 @@ export TU_DEBUG="noconform"
 
 linx-wm >/tmp/linx_wm.log 2>&1 &
 WM_PID=$!
+echo "${WM_PID}" > /tmp/linx_wm.pid
 
 echo "[linx-x11-start] DISPLAY=:0 (${W}x${H}) Xvfb=${XVFB_PID} linx-wm=${WM_PID} fb=${FB_DIR}/Xvfb_screen0"

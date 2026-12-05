@@ -129,7 +129,8 @@ class LinxSurfaceActivity : ComponentActivity() {
         // Auto-start embedded X11 + target Linux app if installed
         if (env.isRootfsInstalled() && env.isX11Installed()) {
             val launchScript = buildString {
-                append("if [ ! -f \"\${LINX_HOME}/tmp/fb/Xvfb_screen0\" ]; then linx-x11-start $profileW $profileH; sleep 0.6; fi;")
+                append("XPID=\$(cat /tmp/linx_xvfb.pid 2>/dev/null || true); ")
+                append("if [ -z \"\$XPID\" ] || [ ! -d \"/proc/\$XPID\" ] || [ ! -f \"\${LINX_HOME}/tmp/fb/Xvfb_screen0\" ]; then linx-x11-start $profileW $profileH; sleep 0.8; fi;")
                 if (execCmd.isNotBlank() && !execCmd.startsWith("builtin:")) {
                     append(" DISPLAY=:0 nohup $execCmd >/tmp/linx_app.log 2>&1 &")
                 }

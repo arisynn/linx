@@ -63,7 +63,8 @@ class LinxEnvironment(context: Context) {
     }
 
     fun isFirefoxInstalled(): Boolean {
-        return File(rootfsDir, "usr/bin/firefox").exists()
+        return File(rootfsDir, "usr/lib/firefox/firefox").exists() ||
+            File(rootfsDir, "usr/bin/firefox").exists()
     }
 
     fun resolveLdLoader(): File? {

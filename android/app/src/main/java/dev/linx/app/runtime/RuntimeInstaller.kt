@@ -128,7 +128,8 @@ object RuntimeInstaller {
                         '2' -> {
                             outFile.parentFile?.mkdirs()
                             if (outFile.exists() || isSymlink(outFile)) outFile.delete()
-                            Os.symlink(linkName, outFile.absolutePath)
+                            val safeTarget = relativizeFhsSymlink(entryName, linkName)
+                            Os.symlink(safeTarget, outFile.absolutePath)
                         }
                         '1' -> {
                             outFile.parentFile?.mkdirs()
@@ -187,6 +188,22 @@ object RuntimeInstaller {
                 message = "Extraction failed: ${e.message}"
             )
         }
+    }
+
+    private val fhsRoots = setOf("usr", "etc", "lib", "lib64", "bin", "sbin", "var", "opt", "tmp", "run", "home", "root")
+
+    internal fun relativizeFhsSymlink(entryName: String, linkName: String): String {
+        if (!linkName.startsWith("/")) return linkName
+        val targetParts = linkName.trimStart('/').split('/').filter { it.isNotEmpty() }
+        if (targetParts.isEmpty() || targetParts.first() !in fhsRoots) return linkName
+        val parentParts = entryName.trimStart('/').split('/').filter { it.isNotEmpty() }.dropLast(1)
+        var common = 0
+        while (common < parentParts.size && common < targetParts.size && parentParts[common] == targetParts[common]) {
+            common++
+        }
+        val up = List(parentParts.size - common) { ".." }
+        val down = targetParts.drop(common)
+        return (up + down).joinToString("/").ifEmpty { "." }
     }
 
     private fun isSymlink(file: File): Boolean = runCatching {
