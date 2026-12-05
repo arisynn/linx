@@ -28,16 +28,23 @@
 // Resolve any absolute Linux FHS symlink components (e.g. usr/share/X11/xkb -> /usr/share/xkeyboard-config-2)
 // inside $LINX_ROOTFS. Only called on ENOENT fallback so normal paths have zero overhead.
 static int linx_resolve_abs_symlinks(const char* path, char* out, size_t out_sz, int follow_final) {
+    int saved_errno = errno;
     const char* rootfs = linx_get_rootfs();
     if (!rootfs || !path) return 0;
     size_t rlen = strlen(rootfs);
     if (strncmp(path, rootfs, rlen) != 0 || path[rlen] != '/') return 0;
 
     RESOLVE_NEXT(ssize_t, readlink, (const char*, char*, size_t));
-    if (!real_readlink) return 0;
+    if (!real_readlink) {
+        errno = saved_errno;
+        return 0;
+    }
 
     char cur[PATH_MAX];
-    if (strlen(path) >= sizeof(cur)) return 0;
+    if (strlen(path) >= sizeof(cur)) {
+        errno = saved_errno;
+        return 0;
+    }
     strcpy(cur, path);
 
     int changed = 0;
@@ -83,6 +90,7 @@ static int linx_resolve_abs_symlinks(const char* path, char* out, size_t out_sz,
         if (!replaced) break;
     }
 
+    errno = saved_errno;
     if (changed && strlen(cur) < out_sz) {
         strcpy(out, cur);
         return 1;
