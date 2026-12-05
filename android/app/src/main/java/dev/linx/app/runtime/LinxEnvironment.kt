@@ -675,8 +675,8 @@ class LinxEnvironment(private val appContext: Context) {
             ),
             LinxAppEntry(
                 id = "display",
-                name = "Display",
-                subtitle = if (isX11Installed()) "Widescreen X11" else "Trackpad Surface",
+                name = "Desktop",
+                subtitle = if (isX11Installed()) "Linx Desktop · Split" else "Trackpad Surface",
                 execCommand = "builtin:surface",
                 isBuiltIn = true,
                 isInstalled = true,
@@ -684,8 +684,12 @@ class LinxEnvironment(private val appContext: Context) {
             )
         )
 
-        val desktopDir = File(rootfsDir, "usr/share/applications")
-        if (desktopDir.isDirectory) {
+        val desktopDirs = listOf(
+            File(rootfsDir, "home/linx/.local/share/applications"),
+            File(rootfsDir, "usr/share/applications")
+        )
+        for (desktopDir in desktopDirs) {
+            if (!desktopDir.isDirectory) continue
             desktopDir.listFiles { f -> f.extension == "desktop" }?.sortedBy { it.name }?.forEach { file ->
                 val parsed = parseDesktopEntry(file)
                 if (parsed != null && apps.none { it.id == parsed.id || it.name.equals(parsed.name, ignoreCase = true) }) {

@@ -11,6 +11,7 @@ object LinxSurfaceBridge {
     const val IN_FOCUS_WINDOW = 6
     const val IN_CLOSE_WINDOW = 7
     const val IN_SET_VIEWPORT = 8
+    const val IN_SET_LAYOUT = 9
 
     init {
         System.loadLibrary("linx_engine")
@@ -55,5 +56,9 @@ object LinxSurfaceBridge {
 
     fun setViewport(sockPath: String, width: Int, height: Int) {
         nativeSendInputPacket(sockPath, IN_SET_VIEWPORT, width, height, 0)
+    }
+
+    fun setLayout(sockPath: String, mode: Int, param: Int = 0) {
+        nativeSendInputPacket(sockPath, IN_SET_LAYOUT, mode, param, 0)
     }
 }
