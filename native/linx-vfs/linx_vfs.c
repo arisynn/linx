@@ -1466,30 +1466,77 @@ int setregid(gid_t rgid, gid_t egid) { (void)rgid; (void)egid; return 0; }
 int setresuid(uid_t ruid, uid_t euid, uid_t suid) { (void)ruid; (void)euid; (void)suid; return 0; }
 int setresgid(gid_t rgid, gid_t egid, gid_t sgid) { (void)rgid; (void)egid; (void)sgid; return 0; }
 
-// --- Optional memfd_create ENOSYS fallback (LINX_NO_MEMFD=1) ---
-// Lets Firefox SharedMemoryPlatform_posix cleanly use its /dev/shm dual-fd shared-inode path
-// instead of memfd + /proc/self/fd/<N> reopen (which Android 16 SELinux blocks with EACCES).
-static int linx_memfd_disabled(void) {
-    const char* v = getenv("LINX_NO_MEMFD");
-    return (v && v[0] == '1');
+// --- Android SELinux-compatible memfd_create() emulation ---
+// Android 16 SELinux blocks open("/proc/self/fd/<kernel_memfd>", O_RDONLY) with EACCES,
+// which breaks Firefox SharedMemoryPlatform_posix::Freeze() & SharedMap.
+// An unlinked regular file in $LINX_ROOTFS/tmp supports open("/proc/self/fd/<fd>", O_RDONLY),
+// post-open ftruncate(), live coherent dual-fd mmap(), and SCM_RIGHTS natively on Android 16!
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#endif
+#ifndef F_GET_SEALS
+#define F_GET_SEALS 1034
+#endif
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
+
+static int linx_emulated_memfd_create(const char* name, unsigned int flags) {
+    (void)name;
+    const char* rootfs = linx_get_rootfs();
+    if (!rootfs) return -1;
+    RESOLVE_NEXT(int, open, (const char*, int, ...));
+    RESOLVE_NEXT(int, unlink, (const char*));
+    static unsigned int mfd_seq = 0;
+    unsigned int id = __sync_add_and_fetch(&mfd_seq, 1);
+    char path[512];
+    int w = snprintf(path, sizeof(path), "%s/tmp/.linx_mfd_%d_%u", rootfs, (int)getpid(), id);
+    if (w <= 0 || (size_t)w >= sizeof(path)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    int oflags = O_RDWR | O_CREAT | O_EXCL | ((flags & MFD_CLOEXEC) ? O_CLOEXEC : 0);
+    int fd = real_open(path, oflags, 0600);
+    if (fd >= 0) {
+        real_unlink(path);
+    }
+    return fd;
 }
 
 int memfd_create(const char* name, unsigned int flags) {
-    if (linx_memfd_disabled()) {
-        errno = ENOSYS;
-        return -1;
-    }
+    int fd = linx_emulated_memfd_create(name, flags);
+    if (fd >= 0) return fd;
     RESOLVE_NEXT(int, memfd_create, (const char*, unsigned int));
     return real_memfd_create(name, flags);
 }
 
-long syscall(long number, ...) {
-#ifdef __NR_memfd_create
-    if (number == __NR_memfd_create && linx_memfd_disabled()) {
-        errno = ENOSYS;
-        return -1;
+int fcntl(int fd, int cmd, ...) {
+    RESOLVE_NEXT(int, fcntl, (int, int, ...));
+    va_list ap;
+    va_start(ap, cmd);
+    unsigned long arg = va_arg(ap, unsigned long);
+    va_end(ap);
+    int rc = real_fcntl(fd, cmd, arg);
+    if (rc < 0 && (cmd == F_ADD_SEALS || cmd == F_GET_SEALS) && (errno == EINVAL || errno == EPERM)) {
+        return 0;
     }
-#endif
+    return rc;
+}
+
+int fcntl64(int fd, int cmd, ...) {
+    RESOLVE_NEXT(int, fcntl64, (int, int, ...));
+    va_list ap;
+    va_start(ap, cmd);
+    unsigned long arg = va_arg(ap, unsigned long);
+    va_end(ap);
+    int rc = real_fcntl64(fd, cmd, arg);
+    if (rc < 0 && (cmd == F_ADD_SEALS || cmd == F_GET_SEALS) && (errno == EINVAL || errno == EPERM)) {
+        return 0;
+    }
+    return rc;
+}
+
+long syscall(long number, ...) {
     RESOLVE_NEXT(long, syscall, (long, ...));
     va_list ap;
     va_start(ap, number);
@@ -1500,5 +1547,11 @@ long syscall(long number, ...) {
     long a5 = va_arg(ap, long);
     long a6 = va_arg(ap, long);
     va_end(ap);
+#ifdef __NR_memfd_create
+    if (number == __NR_memfd_create) {
+        int fd = linx_emulated_memfd_create((const char*)a1, (unsigned int)a2);
+        if (fd >= 0) return (long)fd;
+    }
+#endif
     return real_syscall(number, a1, a2, a3, a4, a5, a6);
 }
