@@ -113,11 +113,12 @@ object LinxSessionManager {
 
     fun pasteText(rawText: String) {
         if (rawText.isEmpty()) return
-        val normalized = rawText.replace("\r\n", "\r").replace("\n", "\r")
         val payload = if (_terminalSnap.value.bracketedPaste) {
+            // Preserve \n inside Bracketed Paste (?2004h) so TUIs (agy/vim/bash) never auto-submit on paste
+            val normalized = rawText.replace("\r\n", "\n").replace("\r", "\n")
             "\u001B[200~$normalized\u001B[201~"
         } else {
-            normalized
+            rawText.replace("\r\n", "\r").replace("\n", "\r")
         }
         ptySession?.write(payload)
     }

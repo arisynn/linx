@@ -1,10 +1,12 @@
 package dev.linx.app
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.SurfaceTexture
 import android.os.Bundle
 import android.view.MotionEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.Surface
+import android.view.TextureView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Card
@@ -59,7 +63,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -138,6 +144,9 @@ class LinxSurfaceActivity : ComponentActivity() {
             env.runLinuxCommandAsync(launchScript)
         }
 
+        // Default to Landscape for crisp desktop browser layout (user can toggle Portrait anytime)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+
         setContent {
             LinxTheme {
                 LinxSurfaceScreen(
@@ -147,6 +156,13 @@ class LinxSurfaceActivity : ComponentActivity() {
                     windowsFile = windowsFile,
                     initialSensitivity = sensitivity,
                     initialNaturalScroll = naturalScroll,
+                    onToggleOrientation = {
+                        requestedOrientation = if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        } else {
+                            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        }
+                    },
                     onGoHome = { finish() },
                     onOpenTerminal = {
                         val intent = Intent(this, MainActivity::class.java).apply {
@@ -184,6 +200,7 @@ private fun LinxSurfaceScreen(
     windowsFile: File,
     initialSensitivity: Float,
     initialNaturalScroll: Boolean,
+    onToggleOrientation: () -> Unit,
     onGoHome: () -> Unit,
     onOpenTerminal: () -> Unit
 ) {
@@ -194,12 +211,16 @@ private fun LinxSurfaceScreen(
         )
     }
 
-    var surfaceHolderRef by remember { mutableStateOf<SurfaceHolder?>(null) }
+    var renderSurfaceRef by remember { mutableStateOf<Surface?>(null) }
     var x11Active by remember { mutableStateOf(false) }
     var fbWidth by remember { mutableIntStateOf(1280) }
     var fbHeight by remember { mutableIntStateOf(720) }
-    var viewWidth by remember { mutableFloatStateOf(1080f) }
-    var viewHeight by remember { mutableFloatStateOf(2400f) }
+    var viewWidth by remember { mutableFloatStateOf(1280f) }
+    var viewHeight by remember { mutableFloatStateOf(720f) }
+    var texLeft by remember { mutableFloatStateOf(0f) }
+    var texTop by remember { mutableFloatStateOf(0f) }
+    var texWidth by remember { mutableFloatStateOf(1280f) }
+    var texHeight by remember { mutableFloatStateOf(720f) }
 
     var inputMode by remember { mutableStateOf(InputMode.TRACKPAD) }
     var cursorX by remember { mutableFloatStateOf(540f) }
@@ -228,14 +249,14 @@ private fun LinxSurfaceScreen(
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    // 60fps X11 Framebuffer Blit Loop (JNI mmap -> ANativeWindow)
-    LaunchedEffect(surfaceHolderRef) {
+    // 60fps X11 Framebuffer Blit Loop (JNI mmap -> TextureView Surface ANativeWindow)
+    LaunchedEffect(renderSurfaceRef) {
         withContext(Dispatchers.Default) {
             var tick = 0
             while (isActive) {
-                val holder = surfaceHolderRef
-                if (holder != null && holder.surface.isValid) {
-                    val packed = LinxSurfaceBridge.nativeBlitXwdToSurface(fbPath, holder.surface)
+                val surf = renderSurfaceRef
+                if (surf != null && surf.isValid) {
+                    val packed = LinxSurfaceBridge.nativeBlitXwdToSurface(fbPath, surf)
                     if (packed != 0) {
                         val w = (packed ushr 16) and 0xFFFF
                         val h = packed and 0xFFFF
@@ -258,7 +279,11 @@ private fun LinxSurfaceScreen(
     }
 
     DisposableEffect(Unit) {
-        onDispose { LinxSurfaceBridge.nativeReleaseFb() }
+        onDispose {
+            LinxSurfaceBridge.nativeReleaseFb()
+            renderSurfaceRef?.release()
+            renderSurfaceRef = null
+        }
     }
 
     LaunchedEffect(showImeField) {
@@ -268,8 +293,15 @@ private fun LinxSurfaceScreen(
         }
     }
 
-    fun mapToX11X(sx: Float): Int = ((sx / viewWidth.coerceAtLeast(1f)) * fbWidth).roundToInt().coerceIn(0, fbWidth - 1)
-    fun mapToX11Y(sy: Float): Int = ((sy / viewHeight.coerceAtLeast(1f)) * fbHeight).roundToInt().coerceIn(0, fbHeight - 1)
+    fun mapToX11X(sx: Float): Int {
+        val relX = (sx - texLeft) / texWidth.coerceAtLeast(1f)
+        return (relX * fbWidth).roundToInt().coerceIn(0, fbWidth - 1)
+    }
+
+    fun mapToX11Y(sy: Float): Int {
+        val relY = (sy - texTop) / texHeight.coerceAtLeast(1f)
+        return (relY * fbHeight).roundToInt().coerceIn(0, fbHeight - 1)
+    }
 
     fun toX11Button(btn: MouseButton): Int = when (btn) {
         MouseButton.LEFT -> 1
@@ -382,26 +414,40 @@ private fun LinxSurfaceScreen(
                 true
             }
     ) {
-        // Real Hardware-Presented Android SurfaceView for Live X11 Framebuffer
+        // Hardware GPU TextureView (renders inside Compose tree — zero SurfaceView Z-order black cover!)
+        val fbAspect = (fbWidth.toFloat() / fbHeight.toFloat().coerceAtLeast(1f)).coerceIn(0.4f, 3.0f)
         AndroidView(
             factory = { ctx ->
-                SurfaceView(ctx).apply {
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            surfaceHolderRef = holder
+                TextureView(ctx).apply {
+                    isOpaque = true
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                            renderSurfaceRef?.release()
+                            renderSurfaceRef = Surface(st)
                         }
 
-                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                            surfaceHolderRef = holder
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            renderSurfaceRef?.release()
+                            renderSurfaceRef = null
+                            return true
                         }
 
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            surfaceHolderRef = null
-                        }
-                    })
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                    }
                 }
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .align(Alignment.Center)
+                .aspectRatio(fbAspect, matchHeightConstraintsFirst = viewWidth > viewHeight)
+                .onGloballyPositioned { coords ->
+                    val pos = coords.positionInRoot()
+                    texLeft = pos.x
+                    texTop = pos.y
+                    texWidth = coords.size.width.toFloat().coerceAtLeast(1f)
+                    texHeight = coords.size.height.toFloat().coerceAtLeast(1f)
+                }
         )
 
         // Interactive Grid (when X11 not running) + Crisp Laptop Pointer Cursor Overlay (always!)
@@ -677,6 +723,10 @@ private fun LinxSurfaceScreen(
                 PillAction(icon = Icons.Rounded.Apps, label = "Apps", highlighted = showAppSwitcher) {
                     hudInteractionTick++
                     showAppSwitcher = !showAppSwitcher
+                }
+                PillAction(icon = Icons.Rounded.ScreenRotation, label = "Rotate") {
+                    hudInteractionTick++
+                    onToggleOrientation()
                 }
                 PillAction(icon = Icons.Rounded.Home, label = "Home") {
                     onGoHome()
