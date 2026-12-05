@@ -97,6 +97,7 @@ import dev.linx.app.input.LinxTrackpadController
 import dev.linx.app.input.MouseButton
 import dev.linx.app.input.PointerEventOut
 import dev.linx.app.input.TouchPoint
+import dev.linx.app.nativebridge.LinxAudioBridge
 import dev.linx.app.nativebridge.LinxSurfaceBridge
 import dev.linx.app.runtime.LinxEnvironment
 import dev.linx.app.terminal.TerminalInputView
@@ -142,6 +143,7 @@ class LinxSurfaceActivity : ComponentActivity() {
         enableImmersiveFullscreen()
 
         val env = LinxEnvironment(applicationContext).apply { syncBundledAssets() }
+        LinxAudioBridge.nativeStartAudioServer(File(env.tmpDir, "linx_audio.sock").absolutePath)
         val appName = intent.getStringExtra(EXTRA_APP_NAME) ?: "Display"
         currentExecCmd = intent.getStringExtra(EXTRA_EXEC_CMD) ?: ""
         currentProfileW = intent.getIntExtra(EXTRA_PROFILE_W, 1600)

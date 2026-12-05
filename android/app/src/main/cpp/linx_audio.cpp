@@ -54,6 +54,10 @@ void playClientStream(int clientFd) {
     }
 
     AAudioStream_requestStart(stream);
+    LOGI("AAudio playback started (rate=%d ch=%d burst=%d)",
+         AAudioStream_getSampleRate(stream),
+         AAudioStream_getChannelCount(stream),
+         AAudioStream_getFramesPerBurst(stream));
     constexpr size_t kFrameBytes = 4;  // 2ch * int16_t
     constexpr size_t kChunkBytes = 1024 * kFrameBytes;
     std::vector<uint8_t> buf(kChunkBytes + kFrameBytes);

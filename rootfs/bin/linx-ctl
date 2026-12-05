@@ -210,6 +210,25 @@ case "${cmd}" in
         mkdir -p "${HOME_BASE}/tmp"
         echo "open_settings" > "${ACTION_FILE}"
         ;;
+    audio-test|audio)
+        echo "Testing Android AAudio bridge (${HOME_BASE}/tmp/linx_audio.sock)..."
+        python3 - <<'PYEOF'
+import math, os, socket, struct
+sock_path = os.environ.get("LINX_AUDIO_SOCK") or (os.environ.get("LINX_HOME", "/data/user/0/dev.linx.app/files") + "/tmp/linx_audio.sock")
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sock_path)
+rate = 48000
+frames = int(rate * 0.35)
+buf = bytearray()
+for i in range(frames):
+    env = min(1.0, i / 1200.0, (frames - i) / 2400.0)
+    val = int(12000 * env * math.sin(2.0 * math.pi * 523.25 * i / rate))
+    buf += struct.pack("<hh", val, val)
+s.sendall(buf)
+s.close()
+print("✓ Direct AAudio chime sent! (Should hear a clean C5 tone)")
+PYEOF
+        ;;
     logs)
         echo "=== /tmp/linx_xvfb.log ==="
         tail -n 20 /tmp/linx_xvfb.log 2>/dev/null || true
