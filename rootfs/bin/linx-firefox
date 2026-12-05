@@ -64,10 +64,13 @@ if command -v fc-cache >/dev/null 2>&1 && [ ! -f "${XDG_CACHE_HOME}/fontconfig/.
     fc-cache -f 2>/dev/null && touch "${XDG_CACHE_HOME}/fontconfig/.linx_ready" || true
 fi
 
-# Start session D-Bus if installed and not running
+# Start session D-Bus if installed and not running (only export address if socket comes up)
 if command -v dbus-daemon >/dev/null 2>&1 && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-    export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/dbus.sock"
-    dbus-daemon --session --address="${DBUS_SESSION_BUS_ADDRESS}" --fork 2>/dev/null || true
+    DBUS_SOCK="${XDG_RUNTIME_DIR}/dbus.sock"
+    rm -f "${DBUS_SOCK}"
+    if dbus-daemon --session --address="unix:path=${DBUS_SOCK}" --fork 2>/dev/null; then
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=${DBUS_SOCK}"
+    fi
 fi
 
 FIREFOX_BIN=""

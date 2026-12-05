@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+import os, struct, subprocess, sys
+
+def va2off(segs, a):
+    for v, o, fs in segs:
+        if v <= a < v + fs:
+            return o + (a - v)
+    return None
+
+def decode_libxul(target_va=0x67fe840, lr_va=0x67fe7e8):
+    path = "/usr/lib/firefox/libxul.so"
+    if not os.path.exists(path):
+        print("libxul.so not found")
+        return
+    with open(path, "rb") as f:
+        eh = f.read(64)
+        po, = struct.unpack_from("<Q", eh, 32)
+        ps, pn = struct.unpack_from("<HH", eh, 54)
+        shoff, = struct.unpack_from("<Q", eh, 40)
+        shentsize, shnum, shstrndx = struct.unpack_from("<HHH", eh, 58)
+        f.seek(po)
+        segs = []
+        for _ in range(pn):
+            pt, pf, off, va, pa, fsz, msz, al = struct.unpack("<IIQQQQQQ", f.read(ps)[:56])
+            if pt == 1:
+                segs.append((va, off, fsz))
+
+        # Parse .dynsym + .dynstr for nearest exported symbol before target_va
+        f.seek(shoff + shstrndx * shentsize)
+        shstr_off = struct.unpack("<IIQQQQIIQQ", f.read(shentsize)[:64])[4]
+        sections = {}
+        for i in range(shnum):
+            f.seek(shoff + i * shentsize)
+            sh_name, sh_type, sh_flags, sh_addr, sh_off, sh_size, sh_link, sh_info, sh_align, sh_entsize = struct.unpack(
+                "<IIQQQQIIQQ", f.read(shentsize)[:64]
+            )
+            f.seek(shstr_off + sh_name)
+            name = f.read(64).split(b"\x00")[0].decode("ascii", "ignore")
+            sections[name] = (sh_addr, sh_off, sh_size, sh_link, sh_entsize)
+
+        # Print raw instructions around lr..pc
+        print(f"=== INSTS around 0x{target_va:x} (LR=0x{lr_va:x}) ===")
+        base_i = target_va - 0x70
+        f.seek(va2off(segs, base_i))
+        raw = f.read(0x90)
+        for off_i in range(0, len(raw), 4):
+            pc = base_i + off_i
+            w, = struct.unpack_from("<I", raw, off_i)
+            mark = " <--PC" if pc == target_va else (" <--LR" if pc == lr_va else "")
+            extra = ""
+            if (w & 0xFC000000) == 0x94000000:
+                imm = w & 0x03FFFFFF
+                if imm & (1 << 25): imm -= (1 << 26)
+                extra = f" BL 0x{pc + imm*4:x}"
+            if mark or extra or abs(pc - target_va) <= 0x20:
+                print(f"0x{pc:x}: {w:08x}{extra}{mark}")
+
+        # Decode ADRP+ADD strings in +/- 0x1000 around target_va
+        print(f"\n=== STRINGS near 0x{target_va:x} ===")
+        st = max(0, target_va - 0x1000)
+        off_st = va2off(segs, st)
+        if off_st is None:
+            return
+        f.seek(off_st)
+        code = f.read(0x2000)
+        pg = {}
+        seen = set()
+        for i in range(0, len(code), 4):
+            pc = st + i
+            w, = struct.unpack_from("<I", code, i)
+            if (w & 0x9F000000) == 0x90000000:
+                m = (((w >> 5) & 0x7FFFF) << 2) | ((w >> 29) & 3)
+                m -= (m >> 20) << 21
+                pg[w & 31] = (pc & ~4095) + (m << 12)
+            elif (w & 0xFFC00000) == 0x91000000 and ((w >> 5) & 31) in pg:
+                a = pg[(w >> 5) & 31] + ((w >> 10) & 4095)
+                o = va2off(segs, a)
+                if o and a not in seen:
+                    seen.add(a)
+                    f.seek(o)
+                    s = f.read(96).split(b"\x00")[0]
+                    if len(s) >= 3 and all(32 <= b < 127 for b in s):
+                        print(f"0x{pc:x}: {s.decode()}")
+
+if __name__ == "__main__":
+    va = int(sys.argv[1], 16) if len(sys.argv) > 1 else 0x67fe840
+    lr = int(sys.argv[2], 16) if len(sys.argv) > 2 else 0x67fe7e8
+    decode_libxul(va, lr)

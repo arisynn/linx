@@ -25,11 +25,12 @@
 
 static void linx_crash_handler(int sig, siginfo_t* info, void* uctx) {
     ucontext_t* uc = (ucontext_t*)uctx;
-    unsigned long pc = 0, lr = 0, sp = 0, x0 = 0, x1 = 0, x2 = 0;
+    unsigned long pc = 0, lr = 0, sp = 0, fp = 0, x0 = 0, x1 = 0, x2 = 0;
 #if defined(__aarch64__)
     if (uc) {
         pc = (unsigned long)uc->uc_mcontext.pc;
         lr = (unsigned long)uc->uc_mcontext.regs[30];
+        fp = (unsigned long)uc->uc_mcontext.regs[29];
         sp = (unsigned long)uc->uc_mcontext.sp;
         x0 = (unsigned long)uc->uc_mcontext.regs[0];
         x1 = (unsigned long)uc->uc_mcontext.regs[1];
@@ -42,18 +43,41 @@ static void linx_crash_handler(int sig, siginfo_t* info, void* uctx) {
     Dl_info dli_lr;
     memset(&dli_lr, 0, sizeof(dli_lr));
     dladdr((void*)lr, &dli_lr);
-    char msg[1024];
+    char msg[1536];
     int n = snprintf(
         msg, sizeof(msg),
-        "\n[linx-crash] sig=%d code=%d addr=%p pc=0x%lx (%s:%s+0x%lx) lr=0x%lx (%s:%s) x0=0x%lx x1=0x%lx x2=0x%lx sp=0x%lx\n",
+        "\n[linx-crash] sig=%d code=%d addr=%p pc=0x%lx (%s:%s+0x%lx) lr=0x%lx (%s:%s+0x%lx) x0=0x%lx x1=0x%lx x2=0x%lx sp=0x%lx\n",
         sig, info ? info->si_code : 0, info ? info->si_addr : NULL,
         pc, dli.dli_fname ? dli.dli_fname : "?", dli.dli_sname ? dli.dli_sname : "?",
         dli.dli_fbase ? (pc - (unsigned long)dli.dli_fbase) : 0UL,
         lr, dli_lr.dli_fname ? dli_lr.dli_fname : "?", dli_lr.dli_sname ? dli_lr.dli_sname : "?",
+        dli_lr.dli_fbase ? (lr - (unsigned long)dli_lr.dli_fbase) : 0UL,
         x0, x1, x2, sp);
     if (n > 0) {
         ssize_t ignored = write(2, msg, (size_t)n);
         (void)ignored;
+    }
+    // Walk up to 6 AArch64 frame-pointer frames for quick callstack
+    unsigned long cur_fp = fp;
+    for (int depth = 0; depth < 6 && cur_fp > sp && cur_fp < sp + 0x200000 && (cur_fp & 7UL) == 0; ++depth) {
+        unsigned long* frame = (unsigned long*)cur_fp;
+        unsigned long next_fp = frame[0];
+        unsigned long ret_pc = frame[1];
+        if (!ret_pc) break;
+        Dl_info fdli;
+        memset(&fdli, 0, sizeof(fdli));
+        dladdr((void*)ret_pc, &fdli);
+        int fn = snprintf(msg, sizeof(msg), "  #%d 0x%lx (%s:%s+0x%lx)\n",
+                          depth, ret_pc,
+                          fdli.dli_fname ? fdli.dli_fname : "?",
+                          fdli.dli_sname ? fdli.dli_sname : "?",
+                          fdli.dli_fbase ? (ret_pc - (unsigned long)fdli.dli_fbase) : 0UL);
+        if (fn > 0) {
+            ssize_t ignored = write(2, msg, (size_t)fn);
+            (void)ignored;
+        }
+        if (next_fp <= cur_fp) break;
+        cur_fp = next_fp;
     }
     signal(sig, SIG_DFL);
     raise(sig);
