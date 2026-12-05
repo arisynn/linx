@@ -14,10 +14,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <ucontext.h>
@@ -1463,3 +1465,40 @@ int setreuid(uid_t ruid, uid_t euid) { (void)ruid; (void)euid; return 0; }
 int setregid(gid_t rgid, gid_t egid) { (void)rgid; (void)egid; return 0; }
 int setresuid(uid_t ruid, uid_t euid, uid_t suid) { (void)ruid; (void)euid; (void)suid; return 0; }
 int setresgid(gid_t rgid, gid_t egid, gid_t sgid) { (void)rgid; (void)egid; (void)sgid; return 0; }
+
+// --- Optional memfd_create ENOSYS fallback (LINX_NO_MEMFD=1) ---
+// Lets Firefox SharedMemoryPlatform_posix cleanly use its /dev/shm dual-fd shared-inode path
+// instead of memfd + /proc/self/fd/<N> reopen (which Android 16 SELinux blocks with EACCES).
+static int linx_memfd_disabled(void) {
+    const char* v = getenv("LINX_NO_MEMFD");
+    return (v && v[0] == '1');
+}
+
+int memfd_create(const char* name, unsigned int flags) {
+    if (linx_memfd_disabled()) {
+        errno = ENOSYS;
+        return -1;
+    }
+    RESOLVE_NEXT(int, memfd_create, (const char*, unsigned int));
+    return real_memfd_create(name, flags);
+}
+
+long syscall(long number, ...) {
+#ifdef __NR_memfd_create
+    if (number == __NR_memfd_create && linx_memfd_disabled()) {
+        errno = ENOSYS;
+        return -1;
+    }
+#endif
+    RESOLVE_NEXT(long, syscall, (long, ...));
+    va_list ap;
+    va_start(ap, number);
+    long a1 = va_arg(ap, long);
+    long a2 = va_arg(ap, long);
+    long a3 = va_arg(ap, long);
+    long a4 = va_arg(ap, long);
+    long a5 = va_arg(ap, long);
+    long a6 = va_arg(ap, long);
+    va_end(ap);
+    return real_syscall(number, a1, a2, a3, a4, a5, a6);
+}

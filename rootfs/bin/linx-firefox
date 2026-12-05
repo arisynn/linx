@@ -29,6 +29,7 @@ export MOZ_ENABLE_WAYLAND="0"
 export MOZ_X11_EGL="${MOZ_X11_EGL:-0}"
 export MOZ_WEBRENDER="${MOZ_WEBRENDER:-1}"
 export NO_AT_BRIDGE="1"
+export LINX_NO_MEMFD="1"
 
 # Ensure safe WebRender prefs (avoid MOZ_CRASH when Xvfb lacks DRI3)
 if [ -d "/usr/lib/firefox/defaults/pref" ]; then
