@@ -58,6 +58,29 @@ jobs:
           file build/vfs-aarch64/*.so
           ls -lh build/vfs-aarch64/*.so
 
+      - name: Pack tiny Linx core delta patch (~45 KB)
+        run: |
+          set -euo pipefail
+          mkdir -p build/core-patch/usr/lib build/core-patch/usr/bin dist
+          cp build/vfs-aarch64/liblinx_vfs.so build/core-patch/usr/lib/
+          cp build/vfs-aarch64/libandroid-shmem.so build/core-patch/usr/lib/
+          cp rootfs/bin/* build/core-patch/usr/bin/
+          chmod +x build/core-patch/usr/bin/*
+          ln -sf pkg build/core-patch/usr/bin/linx-pkg
+          ln -sf linx-open build/core-patch/usr/bin/xdg-open
+          tar -czf dist/linx-core-patch.tar.gz -C build/core-patch .
+          (cd dist && sha256sum linx-core-patch.tar.gz > sha256sums-core-patch.txt)
+          ls -lh dist/linx-core-patch.tar.gz
+
+      - name: Upload tiny core delta patch artifact (~45 KB)
+        uses: actions/upload-artifact@v4
+        with:
+          name: linx-core-patch
+          path: |
+            dist/linx-core-patch.tar.gz
+            dist/sha256sums-core-patch.txt
+          if-no-files-found: error
+
       - name: Assemble Arch Linux ARM64 base RootFS bundle
         run: |
           set -euo pipefail

@@ -850,28 +850,71 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
     if (is_glibc_elf_needing_loader(resolved)) {
         char ld_path[PATH_MAX];
         char lib_path[PATH_MAX * 2];
+        char preload_path[PATH_MAX * 2];
         snprintf(ld_path, sizeof(ld_path), "%s/lib/ld-linux-aarch64.so.1", rootfs);
         snprintf(lib_path, sizeof(lib_path), "%s/lib:%s/usr/lib:%s/usr/lib/firefox",
                  rootfs, rootfs, rootfs);
+        snprintf(preload_path, sizeof(preload_path), "%s/usr/lib/liblinx_vfs.so:%s/usr/lib/libandroid-shmem.so",
+                 rootfs, rootfs);
 
         int orig_argc = 0;
         if (argv) {
             while (argv[orig_argc] != NULL) orig_argc++;
         }
 
-        char* new_argv[orig_argc + 6];
+        char* new_argv[orig_argc + 10];
         int idx = 0;
         new_argv[idx++] = ld_path;
         new_argv[idx++] = (char*)"--argv0";
         new_argv[idx++] = (orig_argc > 0 && argv[0]) ? argv[0] : (char*)pathname;
         new_argv[idx++] = (char*)"--library-path";
         new_argv[idx++] = lib_path;
+        new_argv[idx++] = (char*)"--preload";
+        new_argv[idx++] = preload_path;
         new_argv[idx++] = (char*)resolved;
         for (int i = 1; i < orig_argc; ++i) {
             new_argv[idx++] = argv[i];
         }
         new_argv[idx] = NULL;
-        return real_execve(ld_path, new_argv, envp);
+
+        // Guarantee essential Linx VFS env vars survive stripped/clean child environments
+        extern char** environ;
+        char* const* src_env = envp ? envp : environ;
+        int envc = 0;
+        int has_rootfs = 0, has_preload = 0, has_libpath = 0, has_tunables = 0;
+        if (src_env) {
+            while (src_env[envc] != NULL) {
+                if (strncmp(src_env[envc], "LINX_ROOTFS=", 12) == 0) has_rootfs = 1;
+                else if (strncmp(src_env[envc], "LD_PRELOAD=", 11) == 0) has_preload = 1;
+                else if (strncmp(src_env[envc], "LD_LIBRARY_PATH=", 16) == 0) has_libpath = 1;
+                else if (strncmp(src_env[envc], "GLIBC_TUNABLES=", 15) == 0) has_tunables = 1;
+                envc++;
+            }
+        }
+        char* new_envp[envc + 6];
+        char ev_rootfs[PATH_MAX + 16];
+        char ev_preload[PATH_MAX * 2 + 16];
+        char ev_libpath[PATH_MAX * 2 + 20];
+        int eidx = 0;
+        for (int i = 0; i < envc; ++i) new_envp[eidx++] = src_env[i];
+        if (!has_rootfs) {
+            snprintf(ev_rootfs, sizeof(ev_rootfs), "LINX_ROOTFS=%s", rootfs);
+            new_envp[eidx++] = ev_rootfs;
+        }
+        if (!has_preload) {
+            snprintf(ev_preload, sizeof(ev_preload), "LD_PRELOAD=%s", preload_path);
+            new_envp[eidx++] = ev_preload;
+        }
+        if (!has_libpath) {
+            snprintf(ev_libpath, sizeof(ev_libpath), "LD_LIBRARY_PATH=%s", lib_path);
+            new_envp[eidx++] = ev_libpath;
+        }
+        if (!has_tunables) {
+            new_envp[eidx++] = (char*)"GLIBC_TUNABLES=glibc.pthread.rseq=0";
+        }
+        new_envp[eidx] = NULL;
+
+        return real_execve(ld_path, new_argv, new_envp);
     }
 
     return real_execve(resolved, argv, envp);
@@ -1019,22 +1062,63 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
     if (is_glibc_elf_needing_loader(resolved)) {
         char ld_path[PATH_MAX];
         char lib_path[PATH_MAX * 2];
+        char preload_path[PATH_MAX * 2];
         snprintf(ld_path, sizeof(ld_path), "%s/lib/ld-linux-aarch64.so.1", rootfs);
         snprintf(lib_path, sizeof(lib_path), "%s/lib:%s/usr/lib:%s/usr/lib/firefox",
                  rootfs, rootfs, rootfs);
+        snprintf(preload_path, sizeof(preload_path), "%s/usr/lib/liblinx_vfs.so:%s/usr/lib/libandroid-shmem.so",
+                 rootfs, rootfs);
         int orig_argc = 0;
         if (argv) while (argv[orig_argc] != NULL) orig_argc++;
-        char* new_argv[orig_argc + 6];
+        char* new_argv[orig_argc + 10];
         int idx = 0;
         new_argv[idx++] = ld_path;
         new_argv[idx++] = (char*)"--argv0";
         new_argv[idx++] = (orig_argc > 0 && argv[0]) ? argv[0] : (char*)resolved;
         new_argv[idx++] = (char*)"--library-path";
         new_argv[idx++] = lib_path;
+        new_argv[idx++] = (char*)"--preload";
+        new_argv[idx++] = preload_path;
         new_argv[idx++] = (char*)resolved;
         for (int i = 1; i < orig_argc; ++i) new_argv[idx++] = argv[i];
         new_argv[idx] = NULL;
-        return real_posix_spawn(pid, ld_path, file_actions, attrp, new_argv, envp);
+
+        char* const* src_env = envp ? envp : environ;
+        int envc = 0;
+        int has_rootfs = 0, has_preload = 0, has_libpath = 0, has_tunables = 0;
+        if (src_env) {
+            while (src_env[envc] != NULL) {
+                if (strncmp(src_env[envc], "LINX_ROOTFS=", 12) == 0) has_rootfs = 1;
+                else if (strncmp(src_env[envc], "LD_PRELOAD=", 11) == 0) has_preload = 1;
+                else if (strncmp(src_env[envc], "LD_LIBRARY_PATH=", 16) == 0) has_libpath = 1;
+                else if (strncmp(src_env[envc], "GLIBC_TUNABLES=", 15) == 0) has_tunables = 1;
+                envc++;
+            }
+        }
+        char* new_envp[envc + 6];
+        char ev_rootfs[PATH_MAX + 16];
+        char ev_preload[PATH_MAX * 2 + 16];
+        char ev_libpath[PATH_MAX * 2 + 20];
+        int eidx = 0;
+        for (int i = 0; i < envc; ++i) new_envp[eidx++] = src_env[i];
+        if (!has_rootfs) {
+            snprintf(ev_rootfs, sizeof(ev_rootfs), "LINX_ROOTFS=%s", rootfs);
+            new_envp[eidx++] = ev_rootfs;
+        }
+        if (!has_preload) {
+            snprintf(ev_preload, sizeof(ev_preload), "LD_PRELOAD=%s", preload_path);
+            new_envp[eidx++] = ev_preload;
+        }
+        if (!has_libpath) {
+            snprintf(ev_libpath, sizeof(ev_libpath), "LD_LIBRARY_PATH=%s", lib_path);
+            new_envp[eidx++] = ev_libpath;
+        }
+        if (!has_tunables) {
+            new_envp[eidx++] = (char*)"GLIBC_TUNABLES=glibc.pthread.rseq=0";
+        }
+        new_envp[eidx] = NULL;
+
+        return real_posix_spawn(pid, ld_path, file_actions, attrp, new_argv, new_envp);
     }
 
     return real_posix_spawn(pid, resolved, file_actions, attrp, argv, envp);
