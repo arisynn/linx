@@ -274,6 +274,13 @@ class LinxEnvironment(private val appContext: Context) {
 
     private fun ensureAgySystemGuide() {
         runCatching {
+            val bashrc = File(rootfsDir, "etc/bash.bashrc")
+            if (bashrc.exists()) {
+                val cur = bashrc.readText()
+                if (!cur.contains("alias agy=")) {
+                    bashrc.appendText("\nalias agy='agy --sandbox=false'\n")
+                }
+            }
             val geminiDir = File(rootfsDir, "home/linx/.gemini").apply { mkdirs() }
             val guide = File(geminiDir, "GEMINI.md")
             if (!guide.exists()) {

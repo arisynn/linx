@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -132,11 +133,13 @@ fun TerminalScreen(
     var scrollOffsetLines by remember { mutableFloatStateOf(0f) }
     var keepScreenOn by remember { mutableStateOf(false) }
 
-    // Termux-style Long-Press context menu (Copy • Paste • More)
-    var contextMenuAnchor by remember { mutableStateOf<Offset?>(null) }
+    // Direct Termux-style on-canvas text selection (ZERO popup dialog!)
+    var selActive by remember { mutableStateOf(false) }
+    var selStartRow by remember { mutableIntStateOf(0) }
+    var selStartCol by remember { mutableIntStateOf(0) }
+    var selEndRow by remember { mutableIntStateOf(0) }
+    var selEndCol by remember { mutableIntStateOf(0) }
     var showMoreSheet by remember { mutableStateOf(false) }
-    var showSelectTextDialog by remember { mutableStateOf(false) }
-    var selectableSnapshotText by remember { mutableStateOf("") }
     var showUrlsDialog by remember { mutableStateOf(false) }
     var detectedUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var toastBanner by remember { mutableStateOf<String?>(null) }
@@ -267,9 +270,77 @@ fun TerminalScreen(
         }
     }
 
-    fun openSelectText() {
-        selectableSnapshotText = onCopyAll()
-        showSelectTextDialog = true
+    fun getVisibleRowCells(y: Int): Array<Vt100GridTerminal.Cell>? {
+        val sbSize = if (snapshot.inAltScreen) 0 else snapshot.scrollback.size
+        val scrollBack = scrollOffsetLines.toInt().coerceIn(0, sbSize)
+        return if (scrollBack > 0) {
+            val virtualIdx = sbSize - scrollBack + y
+            if (virtualIdx < sbSize) {
+                snapshot.scrollback.getOrNull(virtualIdx)
+            } else {
+                snapshot.grid.getOrNull(virtualIdx - sbSize)
+            }
+        } else {
+            snapshot.grid.getOrNull(y)
+        }
+    }
+
+    fun normalizedSelection(): Pair<Pair<Int, Int>, Pair<Int, Int>> {
+        val a = selStartRow to selStartCol
+        val b = selEndRow to selEndCol
+        return if (a.first < b.first || (a.first == b.first && a.second <= b.second)) a to b else b to a
+    }
+
+    fun extractSelectedText(): String {
+        val (start, end) = normalizedSelection()
+        val sb = StringBuilder()
+        for (r in start.first..end.first) {
+            val row = getVisibleRowCells(r) ?: continue
+            val c0 = if (r == start.first) start.second.coerceIn(0, row.size - 1) else 0
+            val c1 = if (r == end.first) end.second.coerceIn(0, row.size - 1) else (row.size - 1)
+            if (c0 <= c1) {
+                val line = StringBuilder()
+                for (c in c0..c1) line.append(row[c].ch)
+                sb.append(line.toString().trimEnd())
+            }
+            if (r < end.first) sb.append('\n')
+        }
+        return sb.toString()
+    }
+
+    fun startWordSelectionAt(pos: Offset) {
+        val padPx = with(density) { 4.dp.toPx() }
+        val r = floor((pos.y - padPx) / cellHeight).toInt().coerceIn(0, (snapshot.rows - 1).coerceAtLeast(0))
+        val c = floor((pos.x - padPx) / cellWidth).toInt().coerceIn(0, (snapshot.cols - 1).coerceAtLeast(0))
+        val row = getVisibleRowCells(r)
+        var c0 = c
+        var c1 = c
+        if (row != null && c < row.size && !row[c].ch.isWhitespace()) {
+            while (c0 > 0 && !row[c0 - 1].ch.isWhitespace()) c0--
+            while (c1 < row.size - 1 && !row[c1 + 1].ch.isWhitespace()) c1++
+        }
+        selStartRow = r
+        selStartCol = c0
+        selEndRow = r
+        selEndCol = c1
+        selActive = true
+    }
+
+    fun copySelectedText() {
+        val text = extractSelectedText()
+        if (text.isNotEmpty()) {
+            clipboard.setText(AnnotatedString(text))
+            toastBanner = "Copied (${text.length} chars)"
+        }
+        selActive = false
+    }
+
+    fun selectAllVisible() {
+        selStartRow = 0
+        selStartCol = 0
+        selEndRow = (snapshot.rows - 1).coerceAtLeast(0)
+        selEndCol = (snapshot.cols - 1).coerceAtLeast(0)
+        selActive = true
     }
 
     // Keep native TerminalInputView callbacks bound to latest state
@@ -370,22 +441,21 @@ fun TerminalScreen(
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = {
-                            if (contextMenuAnchor != null) {
-                                contextMenuAnchor = null
+                            if (selActive) {
+                                selActive = false
                             } else {
                                 inputViewRef?.showKeyboard()
                             }
                         },
                         onLongPress = { pos ->
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            contextMenuAnchor = pos
+                            startWordSelectionAt(pos)
                         }
                     )
                 }
-                .pointerInput(snapshot.inAltScreen) {
+                .pointerInput(snapshot.inAltScreen, selActive) {
                     detectVerticalDragGestures { _, dragAmount ->
-                        contextMenuAnchor = null
-                        if (!snapshot.inAltScreen) {
+                        if (!selActive && !snapshot.inAltScreen) {
                             val deltaLines = dragAmount / currentCellHeight
                             val maxScroll = currentScrollbackSize.toFloat()
                             scrollOffsetLines = (scrollOffsetLines + deltaLines).coerceIn(0f, maxScroll)
@@ -462,6 +532,25 @@ fun TerminalScreen(
                                     top + cellHeight,
                                     bgPaint
                                 )
+                            }
+                        }
+
+                        // Draw direct on-canvas text selection highlight
+                        if (selActive) {
+                            val (s0, s1) = normalizedSelection()
+                            if (y in s0.first..s1.first) {
+                                val hc0 = if (y == s0.first) s0.second.coerceIn(0, colsToDraw - 1) else 0
+                                val hc1 = if (y == s1.first) s1.second.coerceIn(0, colsToDraw - 1) else (colsToDraw - 1)
+                                if (hc0 <= hc1) {
+                                    bgPaint.color = 0x6622D3EE
+                                    native.drawRect(
+                                        hc0 * cellWidth,
+                                        top,
+                                        (hc1 + 1) * cellWidth,
+                                        top + cellHeight,
+                                        bgPaint
+                                    )
+                                }
                             }
                         }
 
@@ -554,38 +643,121 @@ fun TerminalScreen(
                 }
             }
 
-            // Termux-style Long-Press Floating Context Menu: Copy | Paste | More...
-            contextMenuAnchor?.let { anchor ->
-                val menuWidthPx = with(density) { 228.dp.toPx() }
-                val menuHeightPx = with(density) { 46.dp.toPx() }
-                val xOff = (anchor.x - menuWidthPx / 2f).coerceIn(16f, (viewWidthPx - menuWidthPx - 16f).coerceAtLeast(16f))
-                val yOff = (anchor.y - menuHeightPx - 28f).coerceIn(12f, (viewHeightPx - menuHeightPx - 12f).coerceAtLeast(12f))
+            // Termux-style Draggable Start/End Teardrop Selection Handles + Inline Copy/Paste Bar (NO popup dialog!)
+            if (selActive) {
+                val padPx = with(density) { 4.dp.toPx() }
+                val handleSizePx = with(density) { 26.dp.toPx() }
+                val (normStart, normEnd) = normalizedSelection()
 
+                // Start handle (draggable directly on terminal grid)
+                val startX = (padPx + selStartCol * cellWidth - handleSizePx * 0.5f)
+                    .coerceIn(0f, (viewWidthPx - handleSizePx).coerceAtLeast(0f))
+                val startY = (padPx + (selStartRow + 1) * cellHeight)
+                    .coerceIn(0f, (viewHeightPx - handleSizePx).coerceAtLeast(0f))
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(startX.roundToInt(), startY.roundToInt()) }
+                        .size(26.dp)
+                        .pointerInput(snapshot.rows, snapshot.cols, cellWidth, cellHeight) {
+                            var dragX = padPx + selStartCol * cellWidth
+                            var dragY = padPx + selStartRow * cellHeight
+                            detectDragGestures(
+                                onDragStart = {
+                                    dragX = padPx + selStartCol * cellWidth
+                                    dragY = padPx + selStartRow * cellHeight
+                                }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                dragX += dragAmount.x
+                                dragY += dragAmount.y
+                                selStartCol = floor((dragX - padPx) / cellWidth).toInt().coerceIn(0, (snapshot.cols - 1).coerceAtLeast(0))
+                                selStartRow = floor((dragY - padPx) / cellHeight).toInt().coerceIn(0, (snapshot.rows - 1).coerceAtLeast(0))
+                            }
+                        },
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .background(
+                                LinxColors.Cyan,
+                                RoundedCornerShape(topStart = 2.dp, topEnd = 10.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+                            )
+                    )
+                }
+
+                // End handle (draggable directly on terminal grid)
+                val endX = (padPx + (selEndCol + 1) * cellWidth - handleSizePx * 0.5f)
+                    .coerceIn(0f, (viewWidthPx - handleSizePx).coerceAtLeast(0f))
+                val endY = (padPx + (selEndRow + 1) * cellHeight)
+                    .coerceIn(0f, (viewHeightPx - handleSizePx).coerceAtLeast(0f))
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(endX.roundToInt(), endY.roundToInt()) }
+                        .size(26.dp)
+                        .pointerInput(snapshot.rows, snapshot.cols, cellWidth, cellHeight) {
+                            var dragX = padPx + selEndCol * cellWidth
+                            var dragY = padPx + selEndRow * cellHeight
+                            detectDragGestures(
+                                onDragStart = {
+                                    dragX = padPx + selEndCol * cellWidth
+                                    dragY = padPx + selEndRow * cellHeight
+                                }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                dragX += dragAmount.x
+                                dragY += dragAmount.y
+                                selEndCol = floor((dragX - padPx) / cellWidth).toInt().coerceIn(0, (snapshot.cols - 1).coerceAtLeast(0))
+                                selEndRow = floor((dragY - padPx) / cellHeight).toInt().coerceIn(0, (snapshot.rows - 1).coerceAtLeast(0))
+                            }
+                        },
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .background(
+                                LinxColors.Cyan,
+                                RoundedCornerShape(topStart = 10.dp, topEnd = 2.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+                            )
+                    )
+                }
+
+                // Floating Inline Action Bar: Copy | Paste | All | More | Close
+                val barY = if (normStart.first >= 2) {
+                    (padPx + normStart.first * cellHeight - with(density) { 44.dp.toPx() }).coerceAtLeast(6f)
+                } else {
+                    (padPx + (normEnd.first + 2) * cellHeight + with(density) { 8.dp.toPx() })
+                        .coerceAtMost((viewHeightPx - with(density) { 46.dp.toPx() }).coerceAtLeast(6f))
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color(0xFF1A1F2B),
-                    border = BorderStroke(1.dp, LinxColors.Cyan.copy(alpha = 0.45f)),
+                    border = BorderStroke(1.dp, LinxColors.Cyan.copy(alpha = 0.55f)),
                     shadowElevation = 8.dp,
-                    modifier = Modifier.offset { IntOffset(xOff.roundToInt(), yOff.roundToInt()) }
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset { IntOffset(0, barY.roundToInt()) }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ContextMenuButton("Copy") {
-                            contextMenuAnchor = null
-                            openSelectText()
-                        }
+                        ContextMenuButton("Copy") { copySelectedText() }
                         ContextMenuDivider()
                         ContextMenuButton("Paste") {
-                            contextMenuAnchor = null
+                            selActive = false
                             performPaste()
                         }
                         ContextMenuDivider()
-                        ContextMenuButton("More ▾") {
-                            contextMenuAnchor = null
+                        ContextMenuButton("All") { selectAllVisible() }
+                        ContextMenuDivider()
+                        ContextMenuButton("More") {
+                            selActive = false
                             showMoreSheet = true
                         }
+                        ContextMenuDivider()
+                        ContextMenuButton("✕") { selActive = false }
                     }
                 }
             }
@@ -707,7 +879,7 @@ fun TerminalScreen(
                     )
                     MoreActionRow(Icons.Rounded.TextFields, "Select text") {
                         showMoreSheet = false
-                        openSelectText()
+                        selectAllVisible()
                     }
                     MoreActionRow(Icons.Rounded.ContentCopy, "Copy all output") {
                         showMoreSheet = false
@@ -773,74 +945,6 @@ fun TerminalScreen(
                         showMoreSheet = false
                         onRestart()
                         scrollOffsetLines = 0f
-                    }
-                }
-            }
-        }
-    }
-
-    // Native Drag-Handle Text Selection Dialog (Termux Copy / Select Text)
-    if (showSelectTextDialog) {
-        Dialog(
-            onDismissRequest = { showSelectTextDialog = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0D13)),
-                border = BorderStroke(1.dp, LinxColors.Border),
-                modifier = Modifier
-                    .fillMaxWidth(0.94f)
-                    .fillMaxHeight(0.78f)
-            ) {
-                Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Select & Copy Text",
-                            color = LinxColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SmallActionChip("Copy All", accent = LinxColors.Cyan) {
-                                clipboard.setText(AnnotatedString(selectableSnapshotText))
-                                showSelectTextDialog = false
-                                toastBanner = "Copied all"
-                            }
-                            SmallActionChip("Close") { showSelectTextDialog = false }
-                        }
-                    }
-                    Text(
-                        text = "Tekan lama kata mana saja untuk drag & copy sebagian teks.",
-                        color = LinxColors.TextSecondary,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
-                    )
-                    val scrollState = rememberScrollState()
-                    LaunchedEffect(Unit) {
-                        scrollState.scrollTo(scrollState.maxValue)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .background(Color(0xFF05070B), RoundedCornerShape(10.dp))
-                            .padding(10.dp)
-                            .verticalScroll(scrollState)
-                    ) {
-                        SelectionContainer {
-                            Text(
-                                text = selectableSnapshotText.ifBlank { "(empty)" },
-                                color = LinxColors.TextPrimary,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
                     }
                 }
             }

@@ -38,8 +38,10 @@ void playClientStream(int clientFd) {
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
     AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+#if __ANDROID_API__ >= 28
     AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_MEDIA);
     AAudioStreamBuilder_setContentType(builder, AAUDIO_CONTENT_TYPE_MOVIE);
+#endif
     AAudioStreamBuilder_setBufferCapacityInFrames(builder, 4800);
 
     AAudioStream* stream = nullptr;
