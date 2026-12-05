@@ -6,7 +6,8 @@ W="${1:-1280}"
 H="${2:-720}"
 HOME_BASE="${LINX_HOME:-/data/data/dev.linx.app/files}"
 FB_DIR="${HOME_BASE}/tmp/fb"
-mkdir -p "${FB_DIR}" "${HOME_BASE}/tmp"
+mkdir -p "${FB_DIR}" "${HOME_BASE}/tmp" /tmp/.X11-unix /var/lib/xkb
+chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 
 # Stop any stale Xvfb/linx-wm
 pkill -f "Xvfb :0" 2>/dev/null || true

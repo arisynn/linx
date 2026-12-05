@@ -31,9 +31,16 @@ if command -v dbus-daemon >/dev/null 2>&1 && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}
     dbus-daemon --session --address="${DBUS_SESSION_BUS_ADDRESS}" --fork 2>/dev/null || true
 fi
 
-if [ ! -x "/usr/bin/firefox" ]; then
+FIREFOX_BIN=""
+if [ -x "/usr/lib/firefox/firefox" ]; then
+    FIREFOX_BIN="/usr/lib/firefox/firefox"
+elif [ -x "/usr/bin/firefox" ]; then
+    FIREFOX_BIN="/usr/bin/firefox"
+fi
+
+if [ -z "${FIREFOX_BIN}" ]; then
     echo "Firefox is not installed yet. Run: pkg install firefox" >&2
     exit 1
 fi
 
-exec /usr/bin/firefox "$@"
+exec "${FIREFOX_BIN}" "$@"

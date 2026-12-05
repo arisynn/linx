@@ -25,6 +25,130 @@
         real_##name = dlsym(RTLD_NEXT, #name);           \
     }
 
+// Resolve any absolute Linux FHS symlink components (e.g. usr/share/X11/xkb -> /usr/share/xkeyboard-config-2)
+// inside $LINX_ROOTFS. Only called on ENOENT fallback so normal paths have zero overhead.
+static int linx_resolve_abs_symlinks(const char* path, char* out, size_t out_sz, int follow_final) {
+    const char* rootfs = linx_get_rootfs();
+    if (!rootfs || !path) return 0;
+    size_t rlen = strlen(rootfs);
+    if (strncmp(path, rootfs, rlen) != 0 || path[rlen] != '/') return 0;
+
+    RESOLVE_NEXT(ssize_t, readlink, (const char*, char*, size_t));
+    if (!real_readlink) return 0;
+
+    char cur[PATH_MAX];
+    if (strlen(path) >= sizeof(cur)) return 0;
+    strcpy(cur, path);
+
+    int changed = 0;
+    for (int depth = 0; depth < 8; ++depth) {
+        if (strncmp(cur, rootfs, rlen) != 0 || cur[rlen] != '/') break;
+        int replaced = 0;
+        const char* p = cur + rlen + 1;
+        while (*p) {
+            while (*p == '/') p++;
+            if (!*p) break;
+            const char* seg_end = strchr(p, '/');
+            int is_final = (seg_end == NULL);
+            if (is_final && !follow_final) break;
+
+            size_t prefix_len = is_final ? strlen(cur) : (size_t)(seg_end - cur);
+            if (prefix_len >= PATH_MAX) break;
+
+            char prefix[PATH_MAX];
+            memcpy(prefix, cur, prefix_len);
+            prefix[prefix_len] = '\0';
+
+            char target[PATH_MAX];
+            ssize_t n = real_readlink(prefix, target, sizeof(target) - 1);
+            if (n > 0 && target[0] == '/') {
+                target[n] = '\0';
+                char tbuf[PATH_MAX];
+                const char* translated = linx_translate_path(target, tbuf, sizeof(tbuf));
+                if (translated != target) {
+                    const char* tail = is_final ? "" : seg_end;
+                    char next[PATH_MAX];
+                    int w = snprintf(next, sizeof(next), "%s%s", translated, tail);
+                    if (w > 0 && (size_t)w < sizeof(next)) {
+                        strcpy(cur, next);
+                        changed = 1;
+                        replaced = 1;
+                        break;
+                    }
+                }
+            }
+            if (is_final) break;
+            p = seg_end + 1;
+        }
+        if (!replaced) break;
+    }
+
+    if (changed && strlen(cur) < out_sz) {
+        strcpy(out, cur);
+        return 1;
+    }
+    return 0;
+}
+
+// Convert absolute FHS symlink targets (e.g. /usr/lib/firefox/firefox) to relative paths
+// when creating symlinks inside $LINX_ROOTFS so host/Java & kernel lookups work seamlessly.
+static const char* linx_relativize_symlink_target(const char* target, const char* linkpath_translated,
+                                                  char* out, size_t out_sz) {
+    if (!target || target[0] != '/' || !linkpath_translated) return target;
+    const char* rootfs = linx_get_rootfs();
+    if (!rootfs) return target;
+
+    // Only relativize virtualized FHS targets (never /dev/null, /proc/self/fd, etc.)
+    char tcheck[PATH_MAX];
+    if (linx_translate_path(target, tcheck, sizeof(tcheck)) == target) {
+        return target;
+    }
+
+    size_t rlen = strlen(rootfs);
+    if (strncmp(linkpath_translated, rootfs, rlen) != 0 || linkpath_translated[rlen] != '/') {
+        return target;
+    }
+
+    // Extract virtual link directory components & target components
+    char lcopy[PATH_MAX], tcopy[PATH_MAX];
+    snprintf(lcopy, sizeof(lcopy), "%s", linkpath_translated + rlen + 1);
+    snprintf(tcopy, sizeof(tcopy), "%s", target + 1);
+
+    const char* lparts[128];
+    const char* tparts[128];
+    int lcount = 0, tcount = 0;
+
+    char* save1 = NULL;
+    for (char* tok = strtok_r(lcopy, "/", &save1); tok && lcount < 128; tok = strtok_r(NULL, "/", &save1)) {
+        lparts[lcount++] = tok;
+    }
+    if (lcount > 0) lcount--;  // drop symlink's own filename -> parent directory
+
+    char* save2 = NULL;
+    for (char* tok = strtok_r(tcopy, "/", &save2); tok && tcount < 128; tok = strtok_r(NULL, "/", &save2)) {
+        tparts[tcount++] = tok;
+    }
+
+    int common = 0;
+    while (common < lcount && common < tcount && strcmp(lparts[common], tparts[common]) == 0) {
+        common++;
+    }
+
+    size_t pos = 0;
+    out[0] = '\0';
+    for (int i = common; i < lcount; ++i) {
+        int w = snprintf(out + pos, out_sz - pos, "%s..", pos ? "/" : "");
+        if (w < 0 || pos + (size_t)w >= out_sz) return target;
+        pos += (size_t)w;
+    }
+    for (int i = common; i < tcount; ++i) {
+        int w = snprintf(out + pos, out_sz - pos, "%s%s", pos ? "/" : "", tparts[i]);
+        if (w < 0 || pos + (size_t)w >= out_sz) return target;
+        pos += (size_t)w;
+    }
+    return pos > 0 ? out : ".";
+}
+
 // --- open / open64 / openat / openat64 ---
 
 int open(const char* pathname, int flags, ...) {
@@ -38,7 +162,14 @@ int open(const char* pathname, int flags, ...) {
     }
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
-    return real_open(p, flags, mode);
+    int fd = real_open(p, flags, mode);
+    if (fd < 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            fd = real_open(rbuf, flags, mode);
+        }
+    }
+    return fd;
 }
 
 int open64(const char* pathname, int flags, ...) {
@@ -52,7 +183,14 @@ int open64(const char* pathname, int flags, ...) {
     }
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
-    return real_open64(p, flags, mode);
+    int fd = real_open64(p, flags, mode);
+    if (fd < 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            fd = real_open64(rbuf, flags, mode);
+        }
+    }
+    return fd;
 }
 
 int openat(int dirfd, const char* pathname, int flags, ...) {
@@ -66,7 +204,14 @@ int openat(int dirfd, const char* pathname, int flags, ...) {
     }
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
-    return real_openat(dirfd, p, flags, mode);
+    int fd = real_openat(dirfd, p, flags, mode);
+    if (fd < 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            fd = real_openat(dirfd, rbuf, flags, mode);
+        }
+    }
+    return fd;
 }
 
 int openat64(int dirfd, const char* pathname, int flags, ...) {
@@ -80,51 +225,181 @@ int openat64(int dirfd, const char* pathname, int flags, ...) {
     }
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
-    return real_openat64(dirfd, p, flags, mode);
+    int fd = real_openat64(dirfd, p, flags, mode);
+    if (fd < 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            fd = real_openat64(dirfd, rbuf, flags, mode);
+        }
+    }
+    return fd;
+}
+
+int creat(const char* pathname, mode_t mode) {
+    return open(pathname, O_CREAT | O_WRONLY | O_TRUNC, mode);
+}
+
+int creat64(const char* pathname, mode_t mode) {
+    return open64(pathname, O_CREAT | O_WRONLY | O_TRUNC, mode);
 }
 
 FILE* fopen(const char* pathname, const char* mode) {
     RESOLVE_NEXT(FILE*, fopen, (const char*, const char*));
     char buf[PATH_MAX];
-    return real_fopen(linx_translate_path(pathname, buf, sizeof(buf)), mode);
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    FILE* f = real_fopen(p, mode);
+    if (!f && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            f = real_fopen(rbuf, mode);
+        }
+    }
+    return f;
 }
 
 FILE* fopen64(const char* pathname, const char* mode) {
     RESOLVE_NEXT(FILE*, fopen64, (const char*, const char*));
     char buf[PATH_MAX];
-    return real_fopen64(linx_translate_path(pathname, buf, sizeof(buf)), mode);
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    FILE* f = real_fopen64(p, mode);
+    if (!f && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            f = real_fopen64(rbuf, mode);
+        }
+    }
+    return f;
 }
 
-// --- stat / lstat / fstatat / statx / access ---
+FILE* freopen(const char* pathname, const char* mode, FILE* stream) {
+    RESOLVE_NEXT(FILE*, freopen, (const char*, const char*, FILE*));
+    char buf[PATH_MAX];
+    const char* p = pathname ? linx_translate_path(pathname, buf, sizeof(buf)) : NULL;
+    return real_freopen(p, mode, stream);
+}
+
+FILE* freopen64(const char* pathname, const char* mode, FILE* stream) {
+    RESOLVE_NEXT(FILE*, freopen64, (const char*, const char*, FILE*));
+    char buf[PATH_MAX];
+    const char* p = pathname ? linx_translate_path(pathname, buf, sizeof(buf)) : NULL;
+    return real_freopen64(p, mode, stream);
+}
+
+// --- stat / stat64 / lstat / lstat64 / fstatat / fstatat64 / statx / access ---
 
 int stat(const char* pathname, struct stat* statbuf) {
     RESOLVE_NEXT(int, stat, (const char*, struct stat*));
     char buf[PATH_MAX];
-    return real_stat(linx_translate_path(pathname, buf, sizeof(buf)), statbuf);
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    int rc = real_stat(p, statbuf);
+    if (rc != 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            rc = real_stat(rbuf, statbuf);
+        }
+    }
+    return rc;
+}
+
+int stat64(const char* pathname, struct stat64* statbuf) {
+    RESOLVE_NEXT(int, stat64, (const char*, struct stat64*));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    int rc = real_stat64(p, statbuf);
+    if (rc != 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            rc = real_stat64(rbuf, statbuf);
+        }
+    }
+    return rc;
 }
 
 int lstat(const char* pathname, struct stat* statbuf) {
     RESOLVE_NEXT(int, lstat, (const char*, struct stat*));
     char buf[PATH_MAX];
-    return real_lstat(linx_translate_path(pathname, buf, sizeof(buf)), statbuf);
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    int rc = real_lstat(p, statbuf);
+    if (rc != 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 0)) {
+            rc = real_lstat(rbuf, statbuf);
+        }
+    }
+    return rc;
+}
+
+int lstat64(const char* pathname, struct stat64* statbuf) {
+    RESOLVE_NEXT(int, lstat64, (const char*, struct stat64*));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    int rc = real_lstat64(p, statbuf);
+    if (rc != 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 0)) {
+            rc = real_lstat64(rbuf, statbuf);
+        }
+    }
+    return rc;
 }
 
 int fstatat(int dirfd, const char* pathname, struct stat* statbuf, int flags) {
     RESOLVE_NEXT(int, fstatat, (int, const char*, struct stat*, int));
     char buf[PATH_MAX];
-    return real_fstatat(dirfd, linx_translate_path(pathname, buf, sizeof(buf)), statbuf, flags);
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    int rc = real_fstatat(dirfd, p, statbuf, flags);
+    if (rc != 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        int follow = (flags & AT_SYMLINK_NOFOLLOW) ? 0 : 1;
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), follow)) {
+            rc = real_fstatat(dirfd, rbuf, statbuf, flags);
+        }
+    }
+    return rc;
+}
+
+int fstatat64(int dirfd, const char* pathname, struct stat64* statbuf, int flags) {
+    RESOLVE_NEXT(int, fstatat64, (int, const char*, struct stat64*, int));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    int rc = real_fstatat64(dirfd, p, statbuf, flags);
+    if (rc != 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        int follow = (flags & AT_SYMLINK_NOFOLLOW) ? 0 : 1;
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), follow)) {
+            rc = real_fstatat64(dirfd, rbuf, statbuf, flags);
+        }
+    }
+    return rc;
 }
 
 int statx(int dirfd, const char* pathname, int flags, unsigned int mask, struct statx* statxbuf) {
     RESOLVE_NEXT(int, statx, (int, const char*, int, unsigned int, struct statx*));
     char buf[PATH_MAX];
-    return real_statx(dirfd, linx_translate_path(pathname, buf, sizeof(buf)), flags, mask, statxbuf);
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    int rc = real_statx(dirfd, p, flags, mask, statxbuf);
+    if (rc != 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        int follow = (flags & AT_SYMLINK_NOFOLLOW) ? 0 : 1;
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), follow)) {
+            rc = real_statx(dirfd, rbuf, flags, mask, statxbuf);
+        }
+    }
+    return rc;
 }
 
 int access(const char* pathname, int mode) {
     RESOLVE_NEXT(int, access, (const char*, int));
     char buf[PATH_MAX];
-    return real_access(linx_translate_path(pathname, buf, sizeof(buf)), mode);
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    int rc = real_access(p, mode);
+    if (rc != 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            rc = real_access(rbuf, mode);
+        }
+    }
+    return rc;
 }
 
 int faccessat(int dirfd, const char* pathname, int mode, int flags) {
@@ -155,6 +430,12 @@ void* dlopen(const char* filename, int flags) {
     char buf[PATH_MAX];
     const char* translated = linx_translate_path(filename, buf, sizeof(buf));
     void* handle = real_dlopen(translated, flags);
+    if (!handle) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(translated, rbuf, sizeof(rbuf), 1)) {
+            handle = real_dlopen(rbuf, flags);
+        }
+    }
     if (!handle && translated != filename) {
         return real_dlopen(filename, flags);
     }
@@ -166,13 +447,82 @@ void* dlopen(const char* filename, int flags) {
 DIR* opendir(const char* name) {
     RESOLVE_NEXT(DIR*, opendir, (const char*));
     char buf[PATH_MAX];
-    return real_opendir(linx_translate_path(name, buf, sizeof(buf)));
+    const char* p = linx_translate_path(name, buf, sizeof(buf));
+    DIR* d = real_opendir(p);
+    if (!d && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            d = real_opendir(rbuf);
+        }
+    }
+    return d;
+}
+
+int scandir(const char* dirp, struct dirent*** namelist,
+            int (*filter)(const struct dirent*),
+            int (*compar)(const struct dirent**, const struct dirent**)) {
+    RESOLVE_NEXT(int, scandir,
+                 (const char*, struct dirent***, int (*)(const struct dirent*),
+                  int (*)(const struct dirent**, const struct dirent**)));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(dirp, buf, sizeof(buf));
+    int rc = real_scandir(p, namelist, filter, compar);
+    if (rc < 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            rc = real_scandir(rbuf, namelist, filter, compar);
+        }
+    }
+    return rc;
+}
+
+int scandir64(const char* dirp, struct dirent64*** namelist,
+              int (*filter)(const struct dirent64*),
+              int (*compar)(const struct dirent64**, const struct dirent64**)) {
+    RESOLVE_NEXT(int, scandir64,
+                 (const char*, struct dirent64***, int (*)(const struct dirent64*),
+                  int (*)(const struct dirent64**, const struct dirent64**)));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(dirp, buf, sizeof(buf));
+    int rc = real_scandir64(p, namelist, filter, compar);
+    if (rc < 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            rc = real_scandir64(rbuf, namelist, filter, compar);
+        }
+    }
+    return rc;
+}
+
+char* realpath(const char* path, char* resolved_path) {
+    RESOLVE_NEXT(char*, realpath, (const char*, char*));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(path, buf, sizeof(buf));
+    char* res = real_realpath(p, resolved_path);
+    if (!res && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            res = real_realpath(rbuf, resolved_path);
+        }
+    }
+    if (res) {
+        linx_untranslate_path(res, PATH_MAX);
+    }
+    return res;
 }
 
 int chdir(const char* path) {
     RESOLVE_NEXT(int, chdir, (const char*));
     char buf[PATH_MAX];
-    return real_chdir(linx_translate_path(path, buf, sizeof(buf)));
+    const char* p = linx_translate_path(path, buf, sizeof(buf));
+    int rc = real_chdir(p);
+    if (rc != 0 && errno == ENOENT) {
+        char rbuf[PATH_MAX];
+        if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
+            rc = real_chdir(rbuf);
+        }
+    }
+    return rc;
 }
 
 char* getcwd(char* buf, size_t size) {
@@ -256,14 +606,18 @@ int fchmodat(int dirfd, const char* pathname, mode_t mode, int flags) {
 
 int symlink(const char* target, const char* linkpath) {
     RESOLVE_NEXT(int, symlink, (const char*, const char*));
-    char lbuf[PATH_MAX];
-    return real_symlink(target, linx_translate_path(linkpath, lbuf, sizeof(lbuf)));
+    char lbuf[PATH_MAX], tbuf[PATH_MAX];
+    const char* lp = linx_translate_path(linkpath, lbuf, sizeof(lbuf));
+    const char* tp = linx_relativize_symlink_target(target, lp, tbuf, sizeof(tbuf));
+    return real_symlink(tp, lp);
 }
 
 int symlinkat(const char* target, int newdirfd, const char* linkpath) {
     RESOLVE_NEXT(int, symlinkat, (const char*, int, const char*));
-    char lbuf[PATH_MAX];
-    return real_symlinkat(target, newdirfd, linx_translate_path(linkpath, lbuf, sizeof(lbuf)));
+    char lbuf[PATH_MAX], tbuf[PATH_MAX];
+    const char* lp = linx_translate_path(linkpath, lbuf, sizeof(lbuf));
+    const char* tp = linx_relativize_symlink_target(target, lp, tbuf, sizeof(tbuf));
+    return real_symlinkat(tp, newdirfd, lp);
 }
 
 static int fallback_copy_file(const char* src, const char* dst) {
@@ -448,6 +802,10 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
 
     char resolved_buf[PATH_MAX];
     const char* resolved = linx_translate_path(pathname, resolved_buf, sizeof(resolved_buf));
+    char sym_buf[PATH_MAX];
+    if (linx_resolve_abs_symlinks(resolved, sym_buf, sizeof(sym_buf), 1)) {
+        resolved = sym_buf;
+    }
 
     const char* rootfs = linx_get_rootfs();
     if (!rootfs) {
@@ -562,6 +920,62 @@ int execvpe(const char* file, char* const argv[], char* const envp[]) {
     }
     errno = ENOENT;
     return -1;
+}
+
+int execl(const char* pathname, const char* arg, ...) {
+    char* argv[256];
+    int argc = 0;
+    argv[argc++] = (char*)arg;
+    if (arg != NULL) {
+        va_list ap;
+        va_start(ap, arg);
+        while (argc < 255) {
+            char* next = va_arg(ap, char*);
+            argv[argc++] = next;
+            if (!next) break;
+        }
+        va_end(ap);
+    }
+    argv[255] = NULL;
+    return execve(pathname, argv, environ);
+}
+
+int execlp(const char* file, const char* arg, ...) {
+    char* argv[256];
+    int argc = 0;
+    argv[argc++] = (char*)arg;
+    if (arg != NULL) {
+        va_list ap;
+        va_start(ap, arg);
+        while (argc < 255) {
+            char* next = va_arg(ap, char*);
+            argv[argc++] = next;
+            if (!next) break;
+        }
+        va_end(ap);
+    }
+    argv[255] = NULL;
+    return execvp(file, argv);
+}
+
+int execle(const char* pathname, const char* arg, ...) {
+    char* argv[256];
+    int argc = 0;
+    argv[argc++] = (char*)arg;
+    char* const* envp = environ;
+    va_list ap;
+    va_start(ap, arg);
+    if (arg != NULL) {
+        while (argc < 255) {
+            char* next = va_arg(ap, char*);
+            argv[argc++] = next;
+            if (!next) break;
+        }
+    }
+    envp = va_arg(ap, char* const*);
+    va_end(ap);
+    argv[255] = NULL;
+    return execve(pathname, argv, envp ? envp : environ);
 }
 
 static int linx_spawn_common(pid_t* pid, const char* resolved,
