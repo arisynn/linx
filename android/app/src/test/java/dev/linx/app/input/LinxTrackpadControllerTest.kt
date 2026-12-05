@@ -1,0 +1,79 @@
+package dev.linx.app.input
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LinxTrackpadControllerTest {
+
+    @Test
+    fun oneFingerTapProducesLeftClick() {
+        val ctrl = LinxTrackpadController(1920f, 1080f)
+        ctrl.onDown(listOf(TouchPoint(0, 500f, 500f)), 100L)
+        val out = ctrl.onUp(emptyList(), 180L)
+        assertEquals(1, out.size)
+        val click = out[0] as PointerEventOut.Click
+        assertEquals(MouseButton.LEFT, click.button)
+    }
+
+    @Test
+    fun twoFingerTapProducesRightClick() {
+        val ctrl = LinxTrackpadController(1920f, 1080f)
+        ctrl.onDown(listOf(TouchPoint(0, 400f, 400f)), 100L)
+        ctrl.onDown(listOf(TouchPoint(0, 400f, 400f), TouchPoint(1, 520f, 410f)), 115L)
+        ctrl.onUp(listOf(TouchPoint(1, 520f, 410f)), 170L)
+        val out = ctrl.onUp(emptyList(), 180L)
+        assertEquals(1, out.size)
+        val click = out[0] as PointerEventOut.Click
+        assertEquals(MouseButton.RIGHT, click.button)
+    }
+
+    @Test
+    fun threeFingerTapProducesMiddleClick() {
+        val ctrl = LinxTrackpadController(1920f, 1080f)
+        val pts = listOf(
+            TouchPoint(0, 300f, 400f),
+            TouchPoint(1, 400f, 400f),
+            TouchPoint(2, 500f, 400f)
+        )
+        ctrl.onDown(pts, 100L)
+        val out = ctrl.onUp(emptyList(), 170L)
+        assertEquals(1, out.size)
+        val click = out[0] as PointerEventOut.Click
+        assertEquals(MouseButton.MIDDLE, click.button)
+    }
+
+    @Test
+    fun oneFingerMoveUpdatesRelativeCursor() {
+        val ctrl = LinxTrackpadController(1920f, 1080f, sensitivity = 1.0f)
+        val startX = ctrl.cursorX
+        ctrl.onDown(listOf(TouchPoint(0, 100f, 100f)), 100L)
+        val out = ctrl.onMove(listOf(TouchPoint(0, 120f, 100f)))
+        assertEquals(1, out.size)
+        assertTrue(out[0] is PointerEventOut.Move)
+        assertTrue(ctrl.cursorX > startX)
+    }
+
+    @Test
+    fun twoFingerMoveProducesScroll() {
+        val ctrl = LinxTrackpadController(1920f, 1080f, naturalScroll = true)
+        ctrl.onDown(listOf(TouchPoint(0, 300f, 500f), TouchPoint(1, 450f, 500f)), 100L)
+        val out = ctrl.onMove(listOf(TouchPoint(0, 300f, 460f), TouchPoint(1, 450f, 460f)))
+        assertEquals(1, out.size)
+        val scroll = out[0] as PointerEventOut.Scroll
+        assertTrue(scroll.dy < 0f)
+    }
+
+    @Test
+    fun doubleTapAndDragEmitsLeftButtonHold() {
+        val ctrl = LinxTrackpadController(1920f, 1080f)
+        ctrl.onDown(listOf(TouchPoint(0, 200f, 200f)), 100L)
+        ctrl.onUp(emptyList(), 150L)
+
+        val downOut = ctrl.onDown(listOf(TouchPoint(0, 200f, 200f)), 250L)
+        assertTrue(downOut.any { it is PointerEventOut.ButtonDown && it.button == MouseButton.LEFT })
+
+        val upOut = ctrl.onUp(emptyList(), 500L)
+        assertTrue(upOut.any { it is PointerEventOut.ButtonUp && it.button == MouseButton.LEFT })
+    }
+}
