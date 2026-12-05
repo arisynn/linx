@@ -502,8 +502,16 @@ int scandir64(const char* dirp, struct dirent64*** namelist,
     return rc;
 }
 
+static int is_proc_self_exe(const char* pathname);
+
 char* realpath(const char* path, char* resolved_path) {
     RESOLVE_NEXT(char*, realpath, (const char*, char*));
+    if (is_proc_self_exe(path)) {
+        const char* self_exe = getenv("LINX_SELF_EXE");
+        if (self_exe && self_exe[0] == '/') {
+            path = self_exe;
+        }
+    }
     char buf[PATH_MAX];
     const char* p = linx_translate_path(path, buf, sizeof(buf));
     char* res = real_realpath(p, resolved_path);
@@ -542,13 +550,42 @@ char* getcwd(char* buf, size_t size) {
     return res;
 }
 
+static int is_proc_self_exe(const char* pathname) {
+    if (!pathname) return 0;
+    if (strcmp(pathname, "/proc/self/exe") == 0) return 1;
+    if (strncmp(pathname, "/proc/", 6) == 0) {
+        char expected[64];
+        snprintf(expected, sizeof(expected), "/proc/%d/exe", (int)getpid());
+        if (strcmp(pathname, expected) == 0) return 1;
+    }
+    return 0;
+}
+
 ssize_t readlink(const char* pathname, char* out, size_t bufsiz) {
+    if (is_proc_self_exe(pathname)) {
+        const char* self_exe = getenv("LINX_SELF_EXE");
+        if (self_exe && self_exe[0] == '/') {
+            size_t len = strlen(self_exe);
+            if (len > bufsiz) len = bufsiz;
+            memcpy(out, self_exe, len);
+            return (ssize_t)len;
+        }
+    }
     RESOLVE_NEXT(ssize_t, readlink, (const char*, char*, size_t));
     char buf[PATH_MAX];
     return real_readlink(linx_translate_path(pathname, buf, sizeof(buf)), out, bufsiz);
 }
 
 ssize_t readlinkat(int dirfd, const char* pathname, char* out, size_t bufsiz) {
+    if (is_proc_self_exe(pathname)) {
+        const char* self_exe = getenv("LINX_SELF_EXE");
+        if (self_exe && self_exe[0] == '/') {
+            size_t len = strlen(self_exe);
+            if (len > bufsiz) len = bufsiz;
+            memcpy(out, self_exe, len);
+            return (ssize_t)len;
+        }
+    }
     RESOLVE_NEXT(ssize_t, readlinkat, (int, const char*, char*, size_t));
     char buf[PATH_MAX];
     return real_readlinkat(dirfd, linx_translate_path(pathname, buf, sizeof(buf)), out, bufsiz);
@@ -882,7 +919,11 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
         }
         new_argv[idx] = NULL;
 
-        // Guarantee essential Linx VFS env vars survive stripped/clean child environments
+        // Guarantee essential Linx VFS env vars + accurate LINX_SELF_EXE (/proc/self/exe) survive child exec
+        char virtual_exe[PATH_MAX];
+        snprintf(virtual_exe, sizeof(virtual_exe), "%s", resolved);
+        linx_untranslate_path(virtual_exe, sizeof(virtual_exe));
+
         extern char** environ;
         char* const* src_env = envp ? envp : environ;
         int envc = 0;
@@ -896,12 +937,18 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
                 envc++;
             }
         }
-        char* new_envp[envc + 6];
+        char* new_envp[envc + 7];
         char ev_rootfs[PATH_MAX + 16];
         char ev_preload[PATH_MAX * 2 + 16];
         char ev_libpath[PATH_MAX * 2 + 20];
+        char ev_selfexe[PATH_MAX + 16];
         int eidx = 0;
-        for (int i = 0; i < envc; ++i) new_envp[eidx++] = src_env[i];
+        for (int i = 0; i < envc; ++i) {
+            if (strncmp(src_env[i], "LINX_SELF_EXE=", 14) == 0) continue;
+            new_envp[eidx++] = src_env[i];
+        }
+        snprintf(ev_selfexe, sizeof(ev_selfexe), "LINX_SELF_EXE=%s", virtual_exe);
+        new_envp[eidx++] = ev_selfexe;
         if (!has_rootfs) {
             snprintf(ev_rootfs, sizeof(ev_rootfs), "LINX_ROOTFS=%s", rootfs);
             new_envp[eidx++] = ev_rootfs;
@@ -1088,6 +1135,10 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
         for (int i = 1; i < orig_argc; ++i) new_argv[idx++] = argv[i];
         new_argv[idx] = NULL;
 
+        char virtual_exe[PATH_MAX];
+        snprintf(virtual_exe, sizeof(virtual_exe), "%s", resolved);
+        linx_untranslate_path(virtual_exe, sizeof(virtual_exe));
+
         char* const* src_env = envp ? envp : environ;
         int envc = 0;
         int has_rootfs = 0, has_preload = 0, has_libpath = 0, has_tunables = 0;
@@ -1100,12 +1151,18 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
                 envc++;
             }
         }
-        char* new_envp[envc + 6];
+        char* new_envp[envc + 7];
         char ev_rootfs[PATH_MAX + 16];
         char ev_preload[PATH_MAX * 2 + 16];
         char ev_libpath[PATH_MAX * 2 + 20];
+        char ev_selfexe[PATH_MAX + 16];
         int eidx = 0;
-        for (int i = 0; i < envc; ++i) new_envp[eidx++] = src_env[i];
+        for (int i = 0; i < envc; ++i) {
+            if (strncmp(src_env[i], "LINX_SELF_EXE=", 14) == 0) continue;
+            new_envp[eidx++] = src_env[i];
+        }
+        snprintf(ev_selfexe, sizeof(ev_selfexe), "LINX_SELF_EXE=%s", virtual_exe);
+        new_envp[eidx++] = ev_selfexe;
         if (!has_rootfs) {
             snprintf(ev_rootfs, sizeof(ev_rootfs), "LINX_ROOTFS=%s", rootfs);
             new_envp[eidx++] = ev_rootfs;

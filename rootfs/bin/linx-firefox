@@ -7,6 +7,7 @@ export HOME="/home/linx"
 export XDG_CONFIG_HOME="/home/linx/.config"
 export XDG_CACHE_HOME="/home/linx/.cache"
 export XDG_RUNTIME_DIR="/tmp/xdg-runtime"
+export LD_LIBRARY_PATH="${LINX_ROOTFS}/usr/lib/firefox:${LINX_ROOTFS}/usr/lib:${LINX_ROOTFS}/lib"
 mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" "${XDG_RUNTIME_DIR}"
 chmod 700 "${XDG_RUNTIME_DIR}"
 
