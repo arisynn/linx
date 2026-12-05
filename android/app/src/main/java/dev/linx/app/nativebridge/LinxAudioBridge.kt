@@ -13,4 +13,13 @@ object LinxAudioBridge {
 
     @JvmStatic
     external fun nativeIsRunning(): Boolean
+
+    @JvmStatic
+    external fun nativeStartMicServer(sockPath: String): Boolean
+
+    @JvmStatic
+    external fun nativeStopMicServer()
+
+    @JvmStatic
+    external fun nativeIsMicRunning(): Boolean
 }

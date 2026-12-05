@@ -61,7 +61,9 @@ object LinxSessionManager {
     @Synchronized
     fun ensureStarted(context: Context, env: LinxEnvironment) {
         val audioSock = File(env.tmpDir, "linx_audio.sock").absolutePath
+        val micSock = File(env.tmpDir, "linx_mic.sock").absolutePath
         LinxAudioBridge.nativeStartAudioServer(audioSock)
+        LinxAudioBridge.nativeStartMicServer(micSock)
 
         if (ptySession?.isRunning == true) {
             return
@@ -155,6 +157,7 @@ object LinxSessionManager {
         ptySession = null
         _shellRunning.value = false
         LinxAudioBridge.nativeStopAudioServer()
+        LinxAudioBridge.nativeStopMicServer()
         runCatching { LinxSessionService.stop(context.applicationContext) }
     }
 }

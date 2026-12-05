@@ -111,10 +111,12 @@ class MainActivity : ComponentActivity() {
 
                 var rootfsInstalled by remember { mutableStateOf(linxEnv.isRootfsInstalled()) }
                 var storageGranted by remember { mutableStateOf(linxEnv.hasAllFilesAccess()) }
+                var micGranted by remember { mutableStateOf(linxEnv.hasMicrophoneAccess()) }
                 var shizukuInstalled by remember { mutableStateOf(linxEnv.isShizukuInstalled()) }
                 var shizukuAuthorized by remember { mutableStateOf(checkShizukuAuthorized()) }
                 var rishReady by remember { mutableStateOf(linxEnv.isRishReady()) }
                 var audioActive by remember { mutableStateOf(LinxAudioBridge.nativeIsRunning()) }
+                var micServerActive by remember { mutableStateOf(LinxAudioBridge.nativeIsMicRunning()) }
                 var installStatusText by remember { mutableStateOf("") }
                 var isInstallingBundle by remember { mutableStateOf(false) }
 
@@ -142,6 +144,27 @@ class MainActivity : ComponentActivity() {
                 ) {
                     storageGranted = linxEnv.hasAllFilesAccess()
                     linxEnv.setupStorageSymlinks()
+                }
+
+                val micPermLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    micGranted = granted || linxEnv.hasMicrophoneAccess()
+                    if (micGranted) {
+                        val micSock = File(linxEnv.tmpDir, "linx_mic.sock").absolutePath
+                        LinxAudioBridge.nativeStartMicServer(micSock)
+                        micServerActive = LinxAudioBridge.nativeIsMicRunning()
+                    }
+                }
+
+                fun requestMicrophoneOrTest() {
+                    if (!linxEnv.hasMicrophoneAccess()) {
+                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        micGranted = true
+                        selectedTab = 1
+                        LinxSessionManager.writeInput("linx mic-test\r")
+                    }
                 }
 
                 fun requestStorageAccess() {
@@ -206,9 +229,12 @@ class MainActivity : ComponentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
                             storageGranted = linxEnv.hasAllFilesAccess()
+                            micGranted = linxEnv.hasMicrophoneAccess()
                             shizukuInstalled = linxEnv.isShizukuInstalled()
                             shizukuAuthorized = checkShizukuAuthorized()
                             rishReady = linxEnv.isRishReady()
+                            audioActive = LinxAudioBridge.nativeIsRunning()
+                            micServerActive = LinxAudioBridge.nativeIsMicRunning()
                             rootfsInstalled = linxEnv.isRootfsInstalled()
                             apps = linxEnv.discoverApps()
                         }
@@ -242,9 +268,11 @@ class MainActivity : ComponentActivity() {
                         probeReport = report
                         rootfsInstalled = linxEnv.isRootfsInstalled()
                         storageGranted = linxEnv.hasAllFilesAccess()
+                        micGranted = linxEnv.hasMicrophoneAccess()
                         shizukuInstalled = linxEnv.isShizukuInstalled()
                         rishReady = linxEnv.isRishReady()
                         audioActive = LinxAudioBridge.nativeIsRunning()
+                        micServerActive = LinxAudioBridge.nativeIsMicRunning()
                         apps = linxEnv.discoverApps()
                     }
                 }
@@ -465,6 +493,8 @@ class MainActivity : ComponentActivity() {
                                 resolvedResolution = "${resolvedW}×${resolvedH}",
                                 rootfsInstalled = rootfsInstalled,
                                 storageGranted = storageGranted,
+                                micGranted = micGranted,
+                                micServerActive = micServerActive,
                                 shizukuInstalled = shizukuInstalled,
                                 shizukuAuthorized = shizukuAuthorized,
                                 rishReady = rishReady,
@@ -478,6 +508,7 @@ class MainActivity : ComponentActivity() {
                                     prefs.edit().putString("profile", it.name).apply()
                                 },
                                 onSetupStorage = { requestStorageAccess() },
+                                onSetupMicrophone = { requestMicrophoneOrTest() },
                                 onConnectShizuku = { openShizukuOrConnectRish() },
                                 onOpenShizukuApp = { openShizukuApp() },
                                 onImportBundle = { bundlePicker.launch(arrayOf("*/*")) },

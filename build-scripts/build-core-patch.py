@@ -212,10 +212,14 @@ def main() -> int:
         os.chmod(patch_root / "usr/lib/alsa-lib/libasound_module_pcm_linx.so", 0o755)
 
         (patch_root / "etc/asound.conf").write_text(
+            'defaults.namehint.showall on\n\n'
             'pcm.linx_raw {\n'
             '    type linx\n'
+            '    hint {\n'
+            '        show off\n'
+            '    }\n'
             '}\n\n'
-            'pcm.!default {\n'
+            'pcm.linx_play {\n'
             '    type plug\n'
             '    slave {\n'
             '        pcm "linx_raw"\n'
@@ -223,10 +227,48 @@ def main() -> int:
             '        channels 2\n'
             '        rate 48000\n'
             '    }\n'
+            '    hint {\n'
+            '        show on\n'
+            '        description "Linx Android Speaker (AAudio)"\n'
+            '    }\n'
             '}\n\n'
-            'ctl.!default {\n'
-            '    type null\n'
+            'pcm.linx_cap {\n'
+            '    type plug\n'
+            '    slave {\n'
+            '        pcm "linx_raw"\n'
+            '        format S16_LE\n'
+            '        channels 1\n'
+            '        rate 48000\n'
+            '    }\n'
+            '    hint {\n'
+            '        show on\n'
+            '        description "Linx Android Microphone (AAudio)"\n'
+            '    }\n'
+            '}\n\n'
+            'pcm.!default {\n'
+            '    type asym\n'
+            '    playback.pcm "linx_play"\n'
+            '    capture.pcm "linx_cap"\n'
+            '    hint {\n'
+            '        show on\n'
+            '        description "Linx Android Audio (Speaker & Microphone)"\n'
+            '    }\n'
             '}\n',
+            encoding="utf-8",
+        )
+
+        # Configure OpenAL Soft (used by Telegram Desktop for voice notes, calls & speaker) to route directly to ALSA
+        (patch_root / "etc/openal").mkdir(parents=True, exist_ok=True)
+        (patch_root / "etc/openal/alsoft.conf").write_text(
+            '[general]\n'
+            'drivers = alsa\n'
+            'channels = stereo\n'
+            'frequency = 48000\n'
+            'allow-moves = true\n\n'
+            '[alsa]\n'
+            'device = default\n'
+            'capture = default\n'
+            'mmap = false\n',
             encoding="utf-8",
         )
 

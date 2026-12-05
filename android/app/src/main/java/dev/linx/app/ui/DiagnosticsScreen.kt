@@ -52,6 +52,8 @@ fun DiagnosticsScreen(
     resolvedResolution: String,
     rootfsInstalled: Boolean,
     storageGranted: Boolean,
+    micGranted: Boolean,
+    micServerActive: Boolean,
     shizukuInstalled: Boolean,
     shizukuAuthorized: Boolean,
     rishReady: Boolean,
@@ -62,6 +64,7 @@ fun DiagnosticsScreen(
     naturalScroll: Boolean,
     onSelectProfile: (PerformanceProfile) -> Unit,
     onSetupStorage: () -> Unit,
+    onSetupMicrophone: () -> Unit,
     onConnectShizuku: () -> Unit,
     onOpenShizukuApp: () -> Unit,
     onImportBundle: () -> Unit,
@@ -201,6 +204,31 @@ fun DiagnosticsScreen(
             HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 12.dp))
 
             InfoRow(
+                label = "Microphone",
+                value = when {
+                    micGranted && micServerActive -> "Active (AAudio Mic)"
+                    micGranted -> "Granted · Standby"
+                    else -> "Permission needed"
+                },
+                healthy = micGranted && micServerActive
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onSetupMicrophone,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.8.dp, if (micGranted) LinxColors.Border else LinxColors.Cyan),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (micGranted) "Test Mic Loopback (linx mic-test)" else "Grant Microphone Access",
+                    color = if (micGranted) LinxColors.TextPrimary else LinxColors.Cyan,
+                    fontSize = 13.sp
+                )
+            }
+
+            HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 12.dp))
+
+            InfoRow(
                 label = "Shizuku (rish)",
                 value = when {
                     shizukuAuthorized && rishReady -> "Authorized · rish active"
@@ -311,9 +339,13 @@ fun DiagnosticsScreen(
             )
             HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
             InfoRow(
-                "Audio",
-                if (audioActive) "AAudio Ready" else "Standby",
-                audioActive
+                "Audio & Mic",
+                when {
+                    audioActive && micGranted && micServerActive -> "Speaker + Mic Ready"
+                    audioActive -> "Speaker Ready · Grant Mic"
+                    else -> "Standby"
+                },
+                audioActive && micGranted
             )
             HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
             InfoRow("Version", "Linx ${BuildConfig.VERSION_NAME}", true)

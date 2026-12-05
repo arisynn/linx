@@ -144,6 +144,7 @@ class LinxSurfaceActivity : ComponentActivity() {
 
         val env = LinxEnvironment(applicationContext).apply { syncBundledAssets() }
         LinxAudioBridge.nativeStartAudioServer(File(env.tmpDir, "linx_audio.sock").absolutePath)
+        LinxAudioBridge.nativeStartMicServer(File(env.tmpDir, "linx_mic.sock").absolutePath)
         val appName = intent.getStringExtra(EXTRA_APP_NAME) ?: "Display"
         currentExecCmd = intent.getStringExtra(EXTRA_EXEC_CMD) ?: ""
         currentProfileW = intent.getIntExtra(EXTRA_PROFILE_W, 1600)

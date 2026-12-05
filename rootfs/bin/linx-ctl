@@ -298,9 +298,10 @@ if checked == 0:
 PYEOF
         ;;
     audio-test|audio)
-        echo "Testing Android AAudio bridge (${HOME_BASE}/tmp/linx_audio.sock)..."
+        echo "Testing Android AAudio speaker (${HOME_BASE}/tmp/linx_audio.sock) + ALSA default..."
         python3 - <<'PYEOF'
-import math, os, socket, struct
+import ctypes, math, os, socket, struct
+
 sock_path = os.environ.get("LINX_AUDIO_SOCK") or (os.environ.get("LINX_HOME", "/data/user/0/dev.linx.app/files") + "/tmp/linx_audio.sock")
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.connect(sock_path)
@@ -313,7 +314,96 @@ for i in range(frames):
     buf += struct.pack("<hh", val, val)
 s.sendall(buf)
 s.close()
-print("✓ Direct AAudio chime sent! (Should hear a clean C5 tone)")
+print("✓ Direct AAudio chime sent (C5 523 Hz)")
+
+# Also test ALSA 'default' playback via libasound.so.2 (exercises /etc/asound.conf + pcm_linx.so)
+try:
+    alsa = ctypes.CDLL("libasound.so.2")
+    alsa.snd_strerror.restype = ctypes.c_char_p
+    pcm = ctypes.c_void_p()
+    err = alsa.snd_pcm_open(ctypes.byref(pcm), b"default", 0, 0)
+    if err < 0:
+        print(f"✗ ALSA snd_pcm_open(default, PLAYBACK) failed: {alsa.snd_strerror(err).decode()}")
+    else:
+        err = alsa.snd_pcm_set_params(pcm, 2, 3, 2, 48000, 1, 100000)  # S16_LE, RW_INTERLEAVED, 2ch, 48kHz
+        if err < 0:
+            print(f"✗ ALSA snd_pcm_set_params failed: {alsa.snd_strerror(err).decode()}")
+        else:
+            buf2 = bytearray()
+            for i in range(frames):
+                env = min(1.0, i / 1200.0, (frames - i) / 2400.0)
+                val = int(12000 * env * math.sin(2.0 * math.pi * 659.25 * i / rate))
+                buf2 += struct.pack("<hh", val, val)
+            raw = (ctypes.c_char * len(buf2)).from_buffer(buf2)
+            wr = alsa.snd_pcm_writei(pcm, raw, frames)
+            print(f"✓ ALSA default playback OK (E5 659 Hz, wrote {wr}/{frames} frames)")
+        alsa.snd_pcm_close(pcm)
+except Exception as exc:
+    print(f"! ALSA playback check skipped: {exc}")
+PYEOF
+        ;;
+    mic-test|mic)
+        echo "Testing Android AAudio Microphone (${HOME_BASE}/tmp/linx_mic.sock) + ALSA Capture..."
+        python3 - <<'PYEOF'
+import ctypes, math, os, socket, struct, sys
+
+mic_sock = os.environ.get("LINX_MIC_SOCK") or (os.environ.get("LINX_HOME", "/data/user/0/dev.linx.app/files") + "/tmp/linx_mic.sock")
+spk_sock = os.environ.get("LINX_AUDIO_SOCK") or (os.environ.get("LINX_HOME", "/data/user/0/dev.linx.app/files") + "/tmp/linx_audio.sock")
+
+# 1. Verify ALSA capture device opens cleanly
+try:
+    alsa = ctypes.CDLL("libasound.so.2")
+    alsa.snd_strerror.restype = ctypes.c_char_p
+    pcm = ctypes.c_void_p()
+    err = alsa.snd_pcm_open(ctypes.byref(pcm), b"default", 1, 0)  # 1 = SND_PCM_STREAM_CAPTURE
+    if err < 0:
+        print(f"✗ ALSA capture open(default) failed: {alsa.snd_strerror(err).decode()}")
+    else:
+        err = alsa.snd_pcm_set_params(pcm, 2, 3, 1, 48000, 1, 100000)
+        if err < 0:
+            print(f"✗ ALSA capture set_params failed: {alsa.snd_strerror(err).decode()}")
+        else:
+            print("✓ ALSA default microphone device opened (48kHz mono S16_LE)")
+        alsa.snd_pcm_close(pcm)
+except Exception as exc:
+    print(f"! ALSA capture check skipped: {exc}")
+
+# 2. Record 2.0 seconds directly from Android AAudio mic & loop back to speaker
+print("🎤 Recording 2.0s from Android Microphone — speak now!")
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(3.0)
+s.connect(mic_sock)
+target_bytes = 48000 * 2 * 2  # 2.0s * 48kHz * 2 bytes (mono S16_LE)
+captured = bytearray()
+while len(captured) < target_bytes:
+    try:
+        chunk = s.recv(min(1920, target_bytes - len(captured)))
+    except socket.timeout:
+        break
+    if not chunk:
+        break
+    captured.extend(chunk)
+s.close()
+
+if len(captured) < 4000:
+    print("✗ No mic samples received! Open Linx Settings -> Tap 'Grant Microphone Access'.")
+    sys.exit(1)
+
+samples = struct.unpack(f"<{len(captured)//2}h", captured[: (len(captured)//2)*2])
+peak = max(abs(x) for x in samples)
+rms = int(math.sqrt(sum(x * x for x in samples) / len(samples)))
+bars = "#" * min(30, int((peak / 32768.0) * 30))
+print(f"✓ Captured {len(samples)/48000.0:.2f}s | RMS={rms} Peak={peak} [{bars:<30}]")
+
+print("🔊 Playing back your recording...")
+out = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+out.connect(spk_sock)
+stereo = bytearray()
+for x in samples:
+    stereo += struct.pack("<hh", x, x)
+out.sendall(stereo)
+out.close()
+print("✓ Mic loopback test complete!")
 PYEOF
         ;;
     logs)
@@ -331,6 +421,9 @@ Usage:
   linx status                 Live health check (X11, Windows, Storage, Shizuku, agy bridge)
   linx firefox [restart|stop] Launch or manage Firefox Desktop
   linx x11 [restart|stop]     Manage embedded X11 & linx-wm
+  linx audio-test             Test Android AAudio speaker + ALSA default playback
+  linx mic-test               Test Android AAudio microphone + 2s voice loopback
+  linx patch-agy [path]       Patch Go faccessat2 (#439->#48) for Android seccomp
   linx storage                Setup ~/storage & request Android All Files Access
   linx shizuku                Connect & verify Shizuku (rish)
   linx reload-bouncers        Sync host command bouncers for Go / agy

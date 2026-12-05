@@ -94,6 +94,11 @@ class LinxEnvironment(private val appContext: Context) {
         }
     }
 
+    fun hasMicrophoneAccess(): Boolean {
+        return appContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
     fun isShizukuInstalled(): Boolean {
         return runCatching {
             appContext.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
@@ -202,6 +207,15 @@ class LinxEnvironment(private val appContext: Context) {
             export HOME="${'$'}{ROOTFS}/home/linx"
             export TMPDIR="${'$'}{ROOTFS}/tmp"
             export SHELL="${'$'}{BIN_DIR}/bash"
+            export LINX_AUDIO_SOCK="${'$'}{FILES_DIR}/tmp/linx_audio.sock"
+            export LINX_MIC_SOCK="${'$'}{FILES_DIR}/tmp/linx_mic.sock"
+            export ALSA_CONFIG_PATH="/usr/share/alsa/alsa.conf"
+            export ALSA_PLUGIN_DIR="/usr/lib/alsa-lib"
+            export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS="1"
+            export WEBKIT_DISABLE_DMABUF_RENDERER="1"
+            export WEBKIT_DISABLE_COMPOSITING_MODE="1"
+            export GIGACAGE_ENABLED="0"
+            export Malloc="1"
             export DISPLAY="${'$'}{DISPLAY:-:0}"
             export LANG="C.UTF-8"
             export PATH="${'$'}{ROOTFS}/home/linx/.local/bin:/home/linx/.local/bin:/usr/local/bin:/usr/bin:/bin:${'$'}{BIN_DIR}:/system/bin:/system/xbin"
@@ -559,6 +573,14 @@ class LinxEnvironment(private val appContext: Context) {
             "LINX_ROOTFS=${rootfsDir.absolutePath}",
             "LINX_BIN=${privateBinDir.absolutePath}",
             "LINX_AUDIO_SOCK=${File(tmpDir, "linx_audio.sock").absolutePath}",
+            "LINX_MIC_SOCK=${File(tmpDir, "linx_mic.sock").absolutePath}",
+            "ALSA_CONFIG_PATH=/usr/share/alsa/alsa.conf",
+            "ALSA_PLUGIN_DIR=/usr/lib/alsa-lib",
+            "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1",
+            "WEBKIT_DISABLE_DMABUF_RENDERER=1",
+            "WEBKIT_DISABLE_COMPOSITING_MODE=1",
+            "GIGACAGE_ENABLED=0",
+            "Malloc=1",
             "RISH_APPLICATION_ID=dev.linx.app",
             "DISPLAY=:0",
             "PATH=$path",
