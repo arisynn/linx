@@ -21,6 +21,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,15 +35,14 @@ import androidx.compose.ui.unit.sp
 import dev.linx.app.nativebridge.HardwareProbeReport
 import dev.linx.app.nativebridge.LinxAudioBridge
 import dev.linx.app.nativebridge.LinxProbeBridge
-import dev.linx.app.nativebridge.LinxPtySession
 import dev.linx.app.runtime.AppIconType
 import dev.linx.app.runtime.InstallResult
 import dev.linx.app.runtime.LinxAppEntry
 import dev.linx.app.runtime.LinxEnvironment
+import dev.linx.app.runtime.LinxSessionManager
 import dev.linx.app.runtime.PerformanceProfile
 import dev.linx.app.runtime.RunningLinxApp
 import dev.linx.app.runtime.RuntimeInstaller
-import dev.linx.app.terminal.Vt100GridTerminal
 import dev.linx.app.ui.DiagnosticsScreen
 import dev.linx.app.ui.HomeScreen
 import dev.linx.app.ui.TerminalScreen
@@ -64,9 +64,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private lateinit var linxEnv: LinxEnvironment
-    private val terminalGrid = Vt100GridTerminal(initialRows = 32, initialCols = 80)
-    private var ptySession: LinxPtySession? = null
-
     private var selectedTabState = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,9 +71,8 @@ class MainActivity : ComponentActivity() {
         linxEnv = LinxEnvironment(applicationContext).apply { ensureDirectories() }
         handleIntentTab(intent)
 
-        // Start native AAudio low-latency bridge on private Unix socket
-        val audioSock = File(linxEnv.tmpDir, "linx_audio.sock").absolutePath
-        LinxAudioBridge.nativeStartAudioServer(audioSock)
+        // Start or reattach to persistent background PTY + AAudio + Foreground Service
+        LinxSessionManager.ensureStarted(applicationContext, linxEnv)
 
         setContent {
             LinxTheme {
@@ -89,13 +85,31 @@ class MainActivity : ComponentActivity() {
                 var apps by remember { mutableStateOf(linxEnv.discoverApps()) }
                 val runningApps = remember { mutableStateListOf<RunningLinxApp>() }
 
-                var terminalSnap by remember { mutableStateOf(terminalGrid.snapshot()) }
-                var shellRunning by remember { mutableStateOf(false) }
-                var shellLabel by remember { mutableStateOf("shell") }
+                val terminalSnap by LinxSessionManager.terminalSnap.collectAsState()
+                val shellRunning by LinxSessionManager.shellRunning.collectAsState()
+                val shellLabel by LinxSessionManager.shellLabel.collectAsState()
+
                 var rootfsInstalled by remember { mutableStateOf(linxEnv.isRootfsInstalled()) }
                 var audioActive by remember { mutableStateOf(LinxAudioBridge.nativeIsRunning()) }
                 var installStatusText by remember { mutableStateOf("") }
                 var isInstallingBundle by remember { mutableStateOf(false) }
+
+                LaunchedEffect(shellRunning, shellLabel) {
+                    if (shellRunning) {
+                        if (runningApps.none { it.id == "terminal" }) {
+                            runningApps.add(
+                                RunningLinxApp(
+                                    id = "terminal",
+                                    name = "Terminal",
+                                    statusText = shellLabel,
+                                    iconType = AppIconType.TERMINAL
+                                )
+                            )
+                        }
+                    } else {
+                        runningApps.removeAll { it.id == "terminal" }
+                    }
+                }
 
                 fun refreshProbe() {
                     scope.launch {
@@ -106,61 +120,6 @@ class MainActivity : ComponentActivity() {
                         rootfsInstalled = linxEnv.isRootfsInstalled()
                         audioActive = LinxAudioBridge.nativeIsRunning()
                         apps = linxEnv.discoverApps()
-                    }
-                }
-
-                fun startOrRestartShell() {
-                    ptySession?.stop()
-                    terminalGrid.reset()
-                    rootfsInstalled = linxEnv.isRootfsInstalled()
-
-                    val (cmd, args) = linxEnv.resolveShellCommand()
-                    shellLabel = if (rootfsInstalled) "bash" else "sh"
-
-                    lateinit var session: LinxPtySession
-                    session = LinxPtySession(
-                        onOutput = { chunk ->
-                            if (ptySession !== session) return@LinxPtySession
-                            terminalGrid.append(chunk)
-                            val snap = terminalGrid.snapshot()
-                            runOnUiThread { terminalSnap = snap }
-                        },
-                        onExit = { code ->
-                            if (ptySession !== session) return@LinxPtySession
-                            terminalGrid.append("\r\n\u001B[33m[Exited: $code]\u001B[0m\r\n")
-                            val snap = terminalGrid.snapshot()
-                            runOnUiThread {
-                                shellRunning = false
-                                terminalSnap = snap
-                                runningApps.removeAll { it.id == "terminal" }
-                            }
-                        }
-                    )
-                    ptySession = session
-                    val cwdDir = if (rootfsInstalled) {
-                        File(linxEnv.rootfsDir, "home/linx").apply { mkdirs() }.absolutePath
-                    } else {
-                        linxEnv.homeDir.absolutePath
-                    }
-                    val started = session.start(
-                        cmd = cmd,
-                        args = args,
-                        env = linxEnv.buildShellEnvironment(),
-                        cwd = cwdDir,
-                        rows = terminalGrid.rows,
-                        cols = terminalGrid.cols
-                    )
-                    shellRunning = started
-                    if (started) {
-                        runningApps.removeAll { it.id == "terminal" }
-                        runningApps.add(
-                            RunningLinxApp(
-                                id = "terminal",
-                                name = "Terminal",
-                                statusText = shellLabel,
-                                iconType = AppIconType.TERMINAL
-                            )
-                        )
                     }
                 }
 
@@ -217,7 +176,7 @@ class MainActivity : ComponentActivity() {
                             result.message
                         }
                         if (result.success && rootfsInstalled) {
-                            startOrRestartShell()
+                            LinxSessionManager.startOrRestartShell(applicationContext, linxEnv)
                         }
                     }
                 }
@@ -225,7 +184,6 @@ class MainActivity : ComponentActivity() {
                 // Watch inter-app URL handoff queue (xdg-open / linx-open -> Firefox fullscreen!)
                 LaunchedEffect(Unit) {
                     refreshProbe()
-                    startOrRestartShell()
                     val handoffFile = File(linxEnv.tmpDir, "linx_handoff_url.txt")
                     while (isActive) {
                         if (handoffFile.exists()) {
@@ -295,7 +253,7 @@ class MainActivity : ComponentActivity() {
                                         app.id == "terminal" -> selectedTab = 1
                                         app.id == "firefox" && !app.isInstalled && rootfsInstalled -> {
                                             selectedTab = 1
-                                            ptySession?.write("pkg install firefox\r")
+                                            LinxSessionManager.writeInput("pkg install firefox\r")
                                         }
                                         app.id == "firefox" && !rootfsInstalled -> selectedTab = 2
                                         else -> launchSurface(app)
@@ -311,8 +269,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onCloseRunningApp = { running ->
                                     if (running.id == "terminal") {
-                                        ptySession?.stop()
-                                        shellRunning = false
+                                        LinxSessionManager.stopAll(applicationContext)
                                     } else if (running.id == "firefox") {
                                         linxEnv.runLinuxCommandAsync("pkill -f firefox 2>/dev/null || true")
                                     }
@@ -324,19 +281,12 @@ class MainActivity : ComponentActivity() {
                                 snapshot = terminalSnap,
                                 isRunning = shellRunning,
                                 shellLabel = shellLabel,
-                                onSendInput = { text -> ptySession?.write(text) },
-                                onSendRawBytes = { bytes -> ptySession?.writeBytes(bytes) },
-                                onResize = { r, c ->
-                                    terminalGrid.resize(r, c)
-                                    ptySession?.resize(r, c)
-                                    terminalSnap = terminalGrid.snapshot()
-                                },
-                                onClear = {
-                                    terminalGrid.reset()
-                                    terminalSnap = terminalGrid.snapshot()
-                                },
-                                onRestart = { startOrRestartShell() },
-                                onCopyAll = { terminalGrid.plainTextAll() }
+                                onSendInput = { text -> LinxSessionManager.writeInput(text) },
+                                onSendRawBytes = { bytes -> LinxSessionManager.writeRawBytes(bytes) },
+                                onResize = { r, c -> LinxSessionManager.resize(r, c) },
+                                onClear = { LinxSessionManager.clearTerminal() },
+                                onRestart = { LinxSessionManager.startOrRestartShell(applicationContext, linxEnv) },
+                                onCopyAll = { LinxSessionManager.copyAllText() }
                             )
                             2 -> DiagnosticsScreen(
                                 probe = probeReport,
@@ -351,7 +301,7 @@ class MainActivity : ComponentActivity() {
                                 onImportBundle = { bundlePicker.launch(arrayOf("*/*")) },
                                 onInstallFirefoxInTerminal = {
                                     selectedTab = 1
-                                    ptySession?.write("pkg install firefox\r")
+                                    LinxSessionManager.writeInput("pkg install firefox\r")
                                 },
                                 onSensitivityChange = { sensitivity = it },
                                 onNaturalScrollChange = { naturalScroll = it },
@@ -385,11 +335,5 @@ class MainActivity : ComponentActivity() {
             "settings", "diagnostics" -> selectedTabState.intValue = 2
             "home", "apps" -> selectedTabState.intValue = 0
         }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        ptySession?.stop()
-        LinxAudioBridge.nativeStopAudioServer()
     }
 }

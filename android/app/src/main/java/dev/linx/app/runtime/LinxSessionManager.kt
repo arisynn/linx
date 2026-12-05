@@ -1,0 +1,115 @@
+package dev.linx.app.runtime
+
+import android.content.Context
+import dev.linx.app.nativebridge.LinxAudioBridge
+import dev.linx.app.nativebridge.LinxPtySession
+import dev.linx.app.terminal.Vt100GridTerminal
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+
+/**
+ * Process-lifetime session holder so Terminal PTY, pkg installs, and background
+ * Linux apps survive Activity recreation, app switching, and screen lock.
+ */
+object LinxSessionManager {
+    val terminalGrid = Vt100GridTerminal(initialRows = 32, initialCols = 80)
+
+    private var ptySession: LinxPtySession? = null
+
+    private val _terminalSnap = MutableStateFlow(terminalGrid.snapshot())
+    val terminalSnap: StateFlow<Vt100GridTerminal.Snapshot> = _terminalSnap.asStateFlow()
+
+    private val _shellRunning = MutableStateFlow(false)
+    val shellRunning: StateFlow<Boolean> = _shellRunning.asStateFlow()
+
+    private val _shellLabel = MutableStateFlow("sh")
+    val shellLabel: StateFlow<String> = _shellLabel.asStateFlow()
+
+    @Synchronized
+    fun ensureStarted(context: Context, env: LinxEnvironment) {
+        val audioSock = File(env.tmpDir, "linx_audio.sock").absolutePath
+        LinxAudioBridge.nativeStartAudioServer(audioSock)
+
+        if (ptySession?.isRunning == true) {
+            return
+        }
+        startOrRestartShell(context, env)
+    }
+
+    @Synchronized
+    fun startOrRestartShell(context: Context, env: LinxEnvironment) {
+        ptySession?.stop()
+        terminalGrid.reset()
+        val rootfsReady = env.isRootfsInstalled()
+        val (cmd, args) = env.resolveShellCommand()
+        _shellLabel.value = if (rootfsReady) "bash" else "sh"
+
+        lateinit var session: LinxPtySession
+        session = LinxPtySession(
+            onOutput = { chunk ->
+                if (ptySession !== session) return@LinxPtySession
+                terminalGrid.append(chunk)
+                _terminalSnap.value = terminalGrid.snapshot()
+            },
+            onExit = { code ->
+                if (ptySession !== session) return@LinxPtySession
+                terminalGrid.append("\r\n\u001B[33m[Exited: $code]\u001B[0m\r\n")
+                _terminalSnap.value = terminalGrid.snapshot()
+                _shellRunning.value = false
+            }
+        )
+        ptySession = session
+
+        val cwdDir = if (rootfsReady) {
+            File(env.rootfsDir, "home/linx").apply { mkdirs() }.absolutePath
+        } else {
+            env.homeDir.absolutePath
+        }
+        val started = session.start(
+            cmd = cmd,
+            args = args,
+            env = env.buildShellEnvironment(),
+            cwd = cwdDir,
+            rows = terminalGrid.rows,
+            cols = terminalGrid.cols
+        )
+        _shellRunning.value = started
+        _terminalSnap.value = terminalGrid.snapshot()
+
+        if (started) {
+            runCatching { LinxSessionService.start(context.applicationContext) }
+        }
+    }
+
+    fun writeInput(text: String) {
+        ptySession?.write(text)
+    }
+
+    fun writeRawBytes(bytes: ByteArray) {
+        ptySession?.writeBytes(bytes)
+    }
+
+    fun resize(rows: Int, cols: Int) {
+        terminalGrid.resize(rows, cols)
+        ptySession?.resize(rows, cols)
+        _terminalSnap.value = terminalGrid.snapshot()
+    }
+
+    fun clearTerminal() {
+        terminalGrid.reset()
+        _terminalSnap.value = terminalGrid.snapshot()
+    }
+
+    fun copyAllText(): String = terminalGrid.plainTextAll()
+
+    @Synchronized
+    fun stopAll(context: Context) {
+        ptySession?.stop()
+        ptySession = null
+        _shellRunning.value = false
+        LinxAudioBridge.nativeStopAudioServer()
+        runCatching { LinxSessionService.stop(context.applicationContext) }
+    }
+}
