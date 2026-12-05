@@ -237,6 +237,86 @@ static const char* linx_relativize_symlink_target(const char* target, const char
     return pos > 0 ? out : ".";
 }
 
+// Fallback for Android SELinux EACCES when reopening a sealed memfd via /proc/self/fd/<N>
+// (used by Firefox SharedMap / SharedMemoryPlatform_posix::Freeze() to obtain an O_RDONLY fd).
+static int linx_proc_fd_open_fallback(const char* pathname, int flags) {
+    if (!pathname) return -1;
+    const char* num_str = NULL;
+    if (strncmp(pathname, "/proc/self/fd/", 14) == 0) {
+        num_str = pathname + 14;
+    } else if (strncmp(pathname, "/proc/", 6) == 0) {
+        char prefix[48];
+        int plen = snprintf(prefix, sizeof(prefix), "/proc/%d/fd/", (int)getpid());
+        if (plen > 0 && strncmp(pathname, prefix, (size_t)plen) == 0) {
+            num_str = pathname + plen;
+        }
+    }
+    if (!num_str || !*num_str) return -1;
+
+    char* endp = NULL;
+    long fd_val = strtol(num_str, &endp, 10);
+    if (!endp || *endp != '\0' || fd_val < 0 || fd_val > 1048576) return -1;
+    int orig_fd = (int)fd_val;
+
+    struct stat st;
+    if (fstat(orig_fd, &st) != 0) return -1;
+
+    // For read-only reopen of a regular/memfd file, materialize to an unlinked O_RDONLY fd in $LINX_ROOTFS/tmp
+    // because Android Linux refuses mmap(MAP_SHARED, PROT_READ) on an O_RDWR dup of an F_SEAL_WRITE memfd.
+    if ((flags & O_ACCMODE) == O_RDONLY && S_ISREG(st.st_mode)) {
+        const char* rootfs = linx_get_rootfs();
+        if (rootfs) {
+            RESOLVE_NEXT(int, open, (const char*, int, ...));
+            RESOLVE_NEXT(int, unlink, (const char*));
+            static unsigned int seq = 0;
+            unsigned int id = __sync_add_and_fetch(&seq, 1);
+            char tmp_path[PATH_MAX];
+            int w = snprintf(tmp_path, sizeof(tmp_path), "%s/tmp/.linx_ro_%d_%u",
+                             rootfs, (int)getpid(), id);
+            if (w > 0 && (size_t)w < sizeof(tmp_path)) {
+                int wfd = real_open(tmp_path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+                if (wfd >= 0) {
+                    char copy_buf[16384];
+                    off_t off = 0;
+                    int ok = 1;
+                    while (off < st.st_size) {
+                        size_t want = sizeof(copy_buf);
+                        if ((off_t)want > st.st_size - off) want = (size_t)(st.st_size - off);
+                        ssize_t nr = pread(orig_fd, copy_buf, want, off);
+                        if (nr <= 0) {
+                            if (nr < 0 && errno == EINTR) continue;
+                            ok = 0;
+                            break;
+                        }
+                        ssize_t written = 0;
+                        while (written < nr) {
+                            ssize_t nw = write(wfd, copy_buf + written, (size_t)(nr - written));
+                            if (nw < 0) {
+                                if (errno == EINTR) continue;
+                                ok = 0;
+                                break;
+                            }
+                            written += nw;
+                        }
+                        if (!ok) break;
+                        off += nr;
+                    }
+                    int ro_flags = O_RDONLY | (flags & O_CLOEXEC);
+                    int ro_fd = ok ? real_open(tmp_path, ro_flags, 0) : -1;
+                    real_unlink(tmp_path);
+                    close(wfd);
+                    if (ro_fd >= 0) {
+                        return ro_fd;
+                    }
+                }
+            }
+        }
+    }
+
+    int dup_cmd = (flags & O_CLOEXEC) ? F_DUPFD_CLOEXEC : F_DUPFD;
+    return fcntl(orig_fd, dup_cmd, 0);
+}
+
 // --- open / open64 / openat / openat64 ---
 
 int open(const char* pathname, int flags, ...) {
@@ -256,6 +336,11 @@ int open(const char* pathname, int flags, ...) {
         if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
             fd = real_open(rbuf, flags, mode);
         }
+    } else if (fd < 0 && (errno == EACCES || errno == EPERM)) {
+        int saved = errno;
+        int fb = linx_proc_fd_open_fallback(pathname, flags);
+        if (fb >= 0) return fb;
+        errno = saved;
     }
     return fd;
 }
@@ -277,6 +362,11 @@ int open64(const char* pathname, int flags, ...) {
         if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
             fd = real_open64(rbuf, flags, mode);
         }
+    } else if (fd < 0 && (errno == EACCES || errno == EPERM)) {
+        int saved = errno;
+        int fb = linx_proc_fd_open_fallback(pathname, flags);
+        if (fb >= 0) return fb;
+        errno = saved;
     }
     return fd;
 }
@@ -298,6 +388,11 @@ int openat(int dirfd, const char* pathname, int flags, ...) {
         if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
             fd = real_openat(dirfd, rbuf, flags, mode);
         }
+    } else if (fd < 0 && (errno == EACCES || errno == EPERM)) {
+        int saved = errno;
+        int fb = linx_proc_fd_open_fallback(pathname, flags);
+        if (fb >= 0) return fb;
+        errno = saved;
     }
     return fd;
 }
@@ -319,6 +414,11 @@ int openat64(int dirfd, const char* pathname, int flags, ...) {
         if (linx_resolve_abs_symlinks(p, rbuf, sizeof(rbuf), 1)) {
             fd = real_openat64(dirfd, rbuf, flags, mode);
         }
+    } else if (fd < 0 && (errno == EACCES || errno == EPERM)) {
+        int saved = errno;
+        int fb = linx_proc_fd_open_fallback(pathname, flags);
+        if (fb >= 0) return fb;
+        errno = saved;
     }
     return fd;
 }
@@ -527,13 +627,21 @@ int euidaccess(const char* pathname, int mode) {
 int statfs(const char* path, struct statfs* buf_out) {
     RESOLVE_NEXT(int, statfs, (const char*, struct statfs*));
     char buf[PATH_MAX];
-    return real_statfs(linx_translate_path(path, buf, sizeof(buf)), buf_out);
+    int rc = real_statfs(linx_translate_path(path, buf, sizeof(buf)), buf_out);
+    if (rc == 0 && path && strncmp(path, "/dev/shm", 8) == 0 && (path[8] == '\0' || path[8] == '/')) {
+        buf_out->f_type = 0x01021994;  // TMPFS_MAGIC
+    }
+    return rc;
 }
 
 int statfs64(const char* path, struct statfs64* buf_out) {
     RESOLVE_NEXT(int, statfs64, (const char*, struct statfs64*));
     char buf[PATH_MAX];
-    return real_statfs64(linx_translate_path(path, buf, sizeof(buf)), buf_out);
+    int rc = real_statfs64(linx_translate_path(path, buf, sizeof(buf)), buf_out);
+    if (rc == 0 && path && strncmp(path, "/dev/shm", 8) == 0 && (path[8] == '\0' || path[8] == '/')) {
+        buf_out->f_type = 0x01021994;  // TMPFS_MAGIC
+    }
+    return rc;
 }
 
 int statvfs(const char* path, struct statvfs* buf_out) {
