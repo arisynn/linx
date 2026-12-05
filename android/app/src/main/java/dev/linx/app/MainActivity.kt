@@ -1,8 +1,12 @@
 package dev.linx.app
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -20,6 +24,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,6 +37,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import dev.linx.app.nativebridge.HardwareProbeReport
 import dev.linx.app.nativebridge.LinxAudioBridge
 import dev.linx.app.nativebridge.LinxProbeBridge
@@ -61,6 +68,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_TAB = "open_tab"
+        private const val PREFS_NAME = "linx_prefs"
     }
 
     private lateinit var linxEnv: LinxEnvironment
@@ -68,8 +76,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        linxEnv = LinxEnvironment(applicationContext).apply { ensureDirectories() }
+        linxEnv = LinxEnvironment(applicationContext).apply {
+            ensureDirectories()
+            syncBundledAssets()
+        }
         handleIntentTab(intent)
+
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         // Start or reattach to persistent background PTY + AAudio + Foreground Service
         LinxSessionManager.ensureStarted(applicationContext, linxEnv)
@@ -78,10 +91,15 @@ class MainActivity : ComponentActivity() {
             LinxTheme {
                 val scope = rememberCoroutineScope()
                 var selectedTab by selectedTabState
+
+                val savedProfile = remember {
+                    val name = prefs.getString("profile", PerformanceProfile.BALANCED.name)
+                    PerformanceProfile.entries.firstOrNull { it.name == name } ?: PerformanceProfile.BALANCED
+                }
                 var probeReport by remember { mutableStateOf<HardwareProbeReport?>(null) }
-                var profile by remember { mutableStateOf(PerformanceProfile.BALANCED) }
-                var sensitivity by remember { mutableFloatStateOf(1.35f) }
-                var naturalScroll by remember { mutableStateOf(true) }
+                var profile by remember { mutableStateOf(savedProfile) }
+                var sensitivity by remember { mutableFloatStateOf(prefs.getFloat("sensitivity", 1.35f)) }
+                var naturalScroll by remember { mutableStateOf(prefs.getBoolean("natural_scroll", true)) }
                 var apps by remember { mutableStateOf(linxEnv.discoverApps()) }
                 val runningApps = remember { mutableStateListOf<RunningLinxApp>() }
 
@@ -90,9 +108,78 @@ class MainActivity : ComponentActivity() {
                 val shellLabel by LinxSessionManager.shellLabel.collectAsState()
 
                 var rootfsInstalled by remember { mutableStateOf(linxEnv.isRootfsInstalled()) }
+                var storageGranted by remember { mutableStateOf(linxEnv.hasAllFilesAccess()) }
+                var shizukuInstalled by remember { mutableStateOf(linxEnv.isShizukuInstalled()) }
+                var rishReady by remember { mutableStateOf(linxEnv.isRishReady()) }
                 var audioActive by remember { mutableStateOf(LinxAudioBridge.nativeIsRunning()) }
                 var installStatusText by remember { mutableStateOf("") }
                 var isInstallingBundle by remember { mutableStateOf(false) }
+
+                val legacyStoragePermLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestMultiplePermissions()
+                ) {
+                    storageGranted = linxEnv.hasAllFilesAccess()
+                    linxEnv.setupStorageSymlinks()
+                }
+
+                fun requestStorageAccess() {
+                    linxEnv.setupStorageSymlinks()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        if (!linxEnv.hasAllFilesAccess()) {
+                            runCatching {
+                                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                    data = Uri.parse("package:$packageName")
+                                }
+                                startActivity(intent)
+                            }.onFailure {
+                                runCatching {
+                                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                }
+                            }
+                        }
+                    } else {
+                        legacyStoragePermLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.READ_EXTERNAL_STORAGE,
+                                Manifest.permission.WRITE_EXTERNAL_STORAGE
+                            )
+                        )
+                    }
+                    storageGranted = linxEnv.hasAllFilesAccess()
+                }
+
+                fun openShizukuOrConnectRish() {
+                    if (linxEnv.isShizukuInstalled()) {
+                        selectedTab = 1
+                        LinxSessionManager.writeInput("rish -c 'id && uname -a'\r")
+                    } else {
+                        runCatching {
+                            val market = Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/"))
+                            startActivity(market)
+                        }
+                    }
+                }
+
+                fun openShizukuApp() {
+                    runCatching {
+                        val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                        if (launch != null) startActivity(launch)
+                    }
+                }
+
+                DisposableEffect(Unit) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            storageGranted = linxEnv.hasAllFilesAccess()
+                            shizukuInstalled = linxEnv.isShizukuInstalled()
+                            rishReady = linxEnv.isRishReady()
+                            rootfsInstalled = linxEnv.isRootfsInstalled()
+                            apps = linxEnv.discoverApps()
+                        }
+                    }
+                    lifecycle.addObserver(observer)
+                    onDispose { lifecycle.removeObserver(observer) }
+                }
 
                 LaunchedEffect(shellRunning, shellLabel) {
                     if (shellRunning) {
@@ -118,18 +205,22 @@ class MainActivity : ComponentActivity() {
                         }
                         probeReport = report
                         rootfsInstalled = linxEnv.isRootfsInstalled()
+                        storageGranted = linxEnv.hasAllFilesAccess()
+                        shizukuInstalled = linxEnv.isShizukuInstalled()
+                        rishReady = linxEnv.isRishReady()
                         audioActive = LinxAudioBridge.nativeIsRunning()
                         apps = linxEnv.discoverApps()
                     }
                 }
 
                 fun launchSurface(app: LinxAppEntry, extraUrl: String? = null) {
+                    val (wideW, wideH) = profile.resolveWidescreen(this@MainActivity)
                     if (runningApps.none { it.id == app.id }) {
                         runningApps.add(
                             RunningLinxApp(
                                 id = app.id,
                                 name = app.name,
-                                statusText = profile.label,
+                                statusText = "${wideW}×${wideH}",
                                 iconType = app.iconType
                             )
                         )
@@ -143,8 +234,8 @@ class MainActivity : ComponentActivity() {
                         putExtra(LinxSurfaceActivity.EXTRA_APP_ID, app.id)
                         putExtra(LinxSurfaceActivity.EXTRA_APP_NAME, app.name)
                         putExtra(LinxSurfaceActivity.EXTRA_EXEC_CMD, cmd)
-                        putExtra(LinxSurfaceActivity.EXTRA_PROFILE_W, profile.width)
-                        putExtra(LinxSurfaceActivity.EXTRA_PROFILE_H, profile.height)
+                        putExtra(LinxSurfaceActivity.EXTRA_PROFILE_W, wideW)
+                        putExtra(LinxSurfaceActivity.EXTRA_PROFILE_H, wideH)
                         putExtra(LinxSurfaceActivity.EXTRA_SENSITIVITY, sensitivity)
                         putExtra(LinxSurfaceActivity.EXTRA_NATURAL_SCROLL, naturalScroll)
                     }
@@ -159,13 +250,19 @@ class MainActivity : ComponentActivity() {
                         isInstallingBundle = true
                         installStatusText = "Extracting package..."
                         val result = withContext(Dispatchers.IO) {
-                            contentResolver.openInputStream(uri)?.use { stream ->
+                            val res = contentResolver.openInputStream(uri)?.use { stream ->
                                 RuntimeInstaller.extractTarGz(stream, linxEnv.rootfsDir) { prog ->
                                     runOnUiThread {
                                         installStatusText = "${prog.entriesExtracted} files · ${prog.currentEntry}"
                                     }
                                 }
                             } ?: InstallResult(false, 0, "", "Unable to open selected file.")
+                            if (res.success) {
+                                // Re-apply APK bundled latest core scripts/VFS & bouncers on top of base bundle
+                                File(linxEnv.filesDir, ".core_patch_version").delete()
+                                linxEnv.syncBundledAssets()
+                            }
+                            res
                         }
                         isInstallingBundle = false
                         rootfsInstalled = linxEnv.isRootfsInstalled()
@@ -181,10 +278,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Watch inter-app URL handoff queue (xdg-open / linx-open -> Firefox fullscreen!)
+                // Watch inter-app URL handoff queue + CLI action queue (linx-setup-storage, linx-ctl)
                 LaunchedEffect(Unit) {
                     refreshProbe()
                     val handoffFile = File(linxEnv.tmpDir, "linx_handoff_url.txt")
+                    val actionFile = File(linxEnv.tmpDir, "linx_action.txt")
+                    val windowsFile = File(linxEnv.tmpDir, "linx_windows.txt")
                     while (isActive) {
                         if (handoffFile.exists()) {
                             val url = runCatching { handoffFile.readText().trim() }.getOrDefault("")
@@ -194,9 +293,38 @@ class MainActivity : ComponentActivity() {
                                 if (ff != null) launchSurface(ff, extraUrl = url)
                             }
                         }
+                        if (actionFile.exists()) {
+                            val action = runCatching { actionFile.readText().trim() }.getOrDefault("")
+                            actionFile.delete()
+                            when (action) {
+                                "setup_storage" -> requestStorageAccess()
+                                "open_display" -> {
+                                    val disp = apps.firstOrNull { it.id == "firefox" && it.isInstalled }
+                                        ?: apps.firstOrNull { it.id == "display" }
+                                    if (disp != null) launchSurface(disp)
+                                }
+                                "open_settings" -> selectedTab = 2
+                                "open_shizuku" -> openShizukuApp()
+                            }
+                        }
+                        // Sync live Firefox X11 window indicator on Home screen
+                        val hasMappedWindow = windowsFile.exists() && runCatching { windowsFile.length() > 0L }.getOrDefault(false)
+                        if (hasMappedWindow && runningApps.none { it.id == "firefox" } && linxEnv.isFirefoxInstalled()) {
+                            val (wideW, wideH) = profile.resolveWidescreen(this@MainActivity)
+                            runningApps.add(
+                                RunningLinxApp(
+                                    id = "firefox",
+                                    name = "Firefox",
+                                    statusText = "${wideW}×${wideH}",
+                                    iconType = AppIconType.FIREFOX
+                                )
+                            )
+                        }
                         delay(450L)
                     }
                 }
+
+                val (resolvedW, resolvedH) = profile.resolveWidescreen(this@MainActivity)
 
                 Scaffold(
                     containerColor = LinxColors.Bg,
@@ -246,8 +374,9 @@ class MainActivity : ComponentActivity() {
                                 probe = probeReport,
                                 apps = apps,
                                 runningApps = runningApps,
-                                profile = profile,
+                                resolutionLabel = "${resolvedW}×${resolvedH}",
                                 rootfsInstalled = rootfsInstalled,
+                                storageGranted = storageGranted,
                                 onLaunchApp = { app ->
                                     when {
                                         app.id == "terminal" -> selectedTab = 1
@@ -271,10 +400,11 @@ class MainActivity : ComponentActivity() {
                                     if (running.id == "terminal") {
                                         LinxSessionManager.stopAll(applicationContext)
                                     } else if (running.id == "firefox") {
-                                        linxEnv.runLinuxCommandAsync("pkill -f firefox 2>/dev/null || true")
+                                        linxEnv.runLinuxCommandAsync("linx-ctl firefox stop 2>/dev/null || true")
                                     }
                                     runningApps.removeAll { it.id == running.id }
                                 },
+                                onQuickSetupStorage = { requestStorageAccess() },
                                 onOpenSettings = { selectedTab = 2 }
                             )
                             1 -> TerminalScreen(
@@ -286,27 +416,50 @@ class MainActivity : ComponentActivity() {
                                 onSendRawBytes = { bytes -> LinxSessionManager.writeRawBytes(bytes) },
                                 onResize = { r, c -> LinxSessionManager.resize(r, c) },
                                 onClear = { LinxSessionManager.clearTerminal() },
-                                onRestart = { LinxSessionManager.startOrRestartShell(applicationContext, linxEnv) },
+                                onRestart = {
+                                    linxEnv.syncBundledAssets()
+                                    LinxSessionManager.startOrRestartShell(applicationContext, linxEnv)
+                                },
                                 onCopyAll = { LinxSessionManager.copyAllText() },
                                 onExtractUrls = { LinxSessionManager.extractUrls() }
                             )
                             2 -> DiagnosticsScreen(
                                 probe = probeReport,
                                 profile = profile,
+                                resolvedResolution = "${resolvedW}×${resolvedH}",
                                 rootfsInstalled = rootfsInstalled,
+                                storageGranted = storageGranted,
+                                shizukuInstalled = shizukuInstalled,
+                                rishReady = rishReady,
                                 audioActive = audioActive,
                                 installStatusText = installStatusText,
                                 isInstallingBundle = isInstallingBundle,
                                 trackpadSensitivity = sensitivity,
                                 naturalScroll = naturalScroll,
-                                onSelectProfile = { profile = it },
+                                onSelectProfile = {
+                                    profile = it
+                                    prefs.edit().putString("profile", it.name).apply()
+                                },
+                                onSetupStorage = { requestStorageAccess() },
+                                onConnectShizuku = { openShizukuOrConnectRish() },
+                                onOpenShizukuApp = { openShizukuApp() },
                                 onImportBundle = { bundlePicker.launch(arrayOf("*/*")) },
+                                onRunPkgUpgrade = {
+                                    selectedTab = 1
+                                    LinxSessionManager.writeInput("pkg upgrade -y\r")
+                                },
                                 onInstallFirefoxInTerminal = {
                                     selectedTab = 1
                                     LinxSessionManager.writeInput("pkg install firefox\r")
                                 },
-                                onSensitivityChange = { sensitivity = it },
-                                onNaturalScrollChange = { naturalScroll = it },
+                                onSensitivityChange = {
+                                    sensitivity = it
+                                    prefs.edit().putFloat("sensitivity", it).apply()
+                                },
+                                onNaturalScrollChange = {
+                                    naturalScroll = it
+                                    prefs.edit().putBoolean("natural_scroll", it).apply()
+                                },
                                 onRerunProbe = { refreshProbe() },
                                 onExportReport = {
                                     val json = Json { prettyPrint = true }

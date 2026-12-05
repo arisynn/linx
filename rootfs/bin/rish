@@ -1,0 +1,23 @@
+#!/system/bin/sh
+# rish — Shizuku privileged shell client integrated for Linx (dev.linx.app)
+unset LD_PRELOAD LD_LIBRARY_PATH
+
+FILES_DIR="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
+DEX="${FILES_DIR}/bin/rish_shizuku.dex"
+
+if [ ! -f "$DEX" ]; then
+    # Fallback check inside rootfs share
+    if [ -f "${FILES_DIR}/rootfs/usr/share/linx/rish_shizuku.dex" ]; then
+        mkdir -p "${FILES_DIR}/bin"
+        cp "${FILES_DIR}/rootfs/usr/share/linx/rish_shizuku.dex" "$DEX"
+    else
+        echo "[rish] rish_shizuku.dex not found at $DEX." >&2
+        exit 1
+    fi
+fi
+
+# Android 14+ (SDK >= 34) forbids app_process from loading writable DEX files
+chmod 0400 "$DEX" 2>/dev/null || true
+
+export RISH_APPLICATION_ID="dev.linx.app"
+exec /system/bin/app_process -Djava.class.path="$DEX" /system/bin --nice-name=rish rikka.shizuku.shell.ShizukuShellLoader "$@"

@@ -8,12 +8,17 @@ on:
       - 'v*'
     paths:
       - 'android/**'
+      - 'native/**'
+      - 'rootfs/**'
+      - 'build-scripts/build-core-patch.py'
       - '.github/workflows/build-apk.yml'
   pull_request:
     branches:
       - main
     paths:
       - 'android/**'
+      - 'native/**'
+      - 'rootfs/**'
   workflow_dispatch:
 
 permissions:
@@ -21,7 +26,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build & Test Linx Slim APK
+    name: Build & Test Linx Slim APK + Core Patch
     runs-on: ubuntu-latest
 
     steps:
@@ -33,6 +38,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Install AArch64 cross-compiler & build embedded linx-core-patch.tar.gz
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross zstd xz-utils curl python3
+          chmod +x rootfs/bin/* build-scripts/build-core-patch.py
+          mkdir -p android/app/src/main/assets dist
+          python3 build-scripts/build-core-patch.py android/app/src/main/assets/linx-core-patch.tar.gz
+          cp android/app/src/main/assets/linx-core-patch.tar.gz dist/linx-core-patch.tar.gz
+          (cd dist && sha256sum linx-core-patch.tar.gz > sha256sums-core-patch.txt)
+          ls -lh android/app/src/main/assets/
 
       - name: Ensure Android CMake 3.22.1 is available
         shell: bash
@@ -86,8 +104,9 @@ jobs:
 
           (
             cd dist
-            sha256sum Linx-debug.apk Linx-release.apk > sha256sums.txt
+            sha256sum Linx-debug.apk Linx-release.apk linx-core-patch.tar.gz > sha256sums.txt
             cat sha256sums.txt
+            ls -lh
           )
 
       - name: Upload Release APK artifact (11 MB slim download)
@@ -97,6 +116,15 @@ jobs:
           path: |
             dist/Linx-release.apk
             dist/sha256sums.txt
+          if-no-files-found: error
+
+      - name: Upload standalone Core Delta Patch (~55 KB)
+        uses: actions/upload-artifact@v4
+        with:
+          name: linx-core-patch
+          path: |
+            dist/linx-core-patch.tar.gz
+            dist/sha256sums-core-patch.txt
           if-no-files-found: error
 
       - name: Upload APK artifacts
@@ -117,4 +145,5 @@ jobs:
           files: |
             dist/Linx-debug.apk
             dist/Linx-release.apk
+            dist/linx-core-patch.tar.gz
             dist/sha256sums.txt

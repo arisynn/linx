@@ -1,13 +1,20 @@
 #!/bin/bash
-# pkg — Clean Termux-style Arch Linux ARM64 package manager for Linx
+# pkg — Termux-style Arch Linux ARM64 & Linx Core delta package manager
 set -euo pipefail
 
-ROOTFS="${LINX_ROOTFS:-/data/data/dev.linx.app/files/rootfs}"
+ROOTFS="${LINX_ROOTFS:-/data/user/0/dev.linx.app/files/rootfs}"
+HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
 CACHE_DIR="${ROOTFS}/var/cache/linx-pkg"
 DB_DIR="${ROOTFS}/var/lib/linx-pkg"
 INSTALLED_FILE="${DB_DIR}/installed.txt"
 VERSIONS_FILE="${DB_DIR}/versions.txt"
-MIRROR="${LINX_MIRROR:-http://mirror.archlinuxarm.org/aarch64}"
+CORE_SHA_FILE="${DB_DIR}/core-patch.sha256"
+
+MIRRORS=(
+    "${LINX_MIRROR:-http://mirror.archlinuxarm.org/aarch64}"
+    "http://fl.us.mirror.archlinuxarm.org/aarch64"
+    "http://de.mirror.archlinuxarm.org/aarch64"
+)
 
 mkdir -p "${CACHE_DIR}" "${DB_DIR}"
 touch "${INSTALLED_FILE}" "${VERSIONS_FILE}"
@@ -18,25 +25,81 @@ usage() {
     cat <<EOF
 Linx Package Manager (pkg)
 Usage:
-  pkg update                Refresh package databases
-  pkg upgrade               Upgrade installed packages
-  pkg search <keyword>      Search packages
-  pkg install <pkg...>      Install package(s) and dependencies
+  pkg update                Refresh package databases & bouncers
+  pkg upgrade [-y]          Upgrade installed packages & Linx core runtime
+  pkg install [-y] <pkg..>  Install package(s) and dependencies
+  pkg search <keyword>      Search Arch Linux ARM64 packages
+  pkg show <pkg>            Show package version, size, and description
   pkg remove <pkg>          Remove package record
   pkg list                  List installed packages
+  pkg clean                 Clear downloaded package cache
   pkg info                  Show storage & package summary
 EOF
+}
+
+curl_mirror() {
+    local rel="$1"
+    local out="$2"
+    local progress="${3:---progress-bar}"
+    for m in "${MIRRORS[@]}"; do
+        if curl -fL ${progress} --connect-timeout 10 "${m}/${rel}" -o "${out}"; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 update_db() {
     for repo in core extra; do
         echo "Syncing ${repo}..."
-        curl -fL --progress-bar "${MIRROR}/${repo}/${repo}.db" -o "${CACHE_DIR}/${repo}.db.tar.gz"
+        curl_mirror "${repo}/${repo}.db" "${CACHE_DIR}/${repo}.db.tar.gz"
         rm -rf "${DB_DIR}/${repo}"
         mkdir -p "${DB_DIR}/${repo}"
         tar --no-same-owner -xf "${CACHE_DIR}/${repo}.db.tar.gz" -C "${DB_DIR}/${repo}"
     done
     echo "Package index updated."
+}
+
+maybe_upgrade_linx_core() {
+    local core_url="${LINX_CORE_URL:-}"
+    local tmp_patch="/tmp/linx-core-update.tar.gz"
+    rm -f "${tmp_patch}"
+
+    if [ -n "${core_url}" ]; then
+        if curl -fsSL --connect-timeout 8 "${core_url}" -o "${tmp_patch}" 2>/dev/null; then
+            apply_core_tarball "${tmp_patch}"
+            return 0
+        fi
+    fi
+
+    # Optional: pull latest release core patch if public or GH_TOKEN/GITHUB_TOKEN is set
+    local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+    local repo="${LINX_GH_REPO:-arisynn/linx}"
+    local auth_args=()
+    [ -n "${token}" ] && auth_args=(-H "Authorization: Bearer ${token}")
+    local rel_url="https://github.com/${repo}/releases/latest/download/linx-core-patch.tar.gz"
+    if curl -fsSL --connect-timeout 6 "${auth_args[@]}" "${rel_url}" -o "${tmp_patch}" 2>/dev/null; then
+        apply_core_tarball "${tmp_patch}"
+    fi
+    rm -f "${tmp_patch}"
+}
+
+apply_core_tarball() {
+    local tarball="$1"
+    [ -s "${tarball}" ] || return 0
+    local new_sha cur_sha
+    new_sha="$(sha256sum "${tarball}" | awk '{print $1}')"
+    cur_sha="$(cat "${CORE_SHA_FILE}" 2>/dev/null || true)"
+    if [ "${new_sha}" = "${cur_sha}" ]; then
+        rm -f "${tarball}"
+        return 0
+    fi
+    echo "Applying Linx core runtime update (${new_sha:0:10})..."
+    tar --no-same-owner -xzf "${tarball}" -C "${ROOTFS}"
+    chmod 755 "${ROOTFS}/usr/bin/"* 2>/dev/null || true
+    echo "${new_sha}" > "${CORE_SHA_FILE}"
+    rm -f "${tarball}"
+    echo "Linx core runtime updated."
 }
 
 find_pkg_dir() {
@@ -51,7 +114,6 @@ find_pkg_dir() {
             return 0
         fi
     done
-    # Fallback: resolve virtual PROVIDES strictly inside %PROVIDES% section of desc (never %DEPENDS%!)
     for repo in core extra; do
         [ -d "${DB_DIR}/${repo}" ] || continue
         local prov_file
@@ -99,6 +161,7 @@ install_one() {
 
     local found
     if ! found=$(find_pkg_dir "${pkg}"); then
+        echo "Warning: package '${pkg}' not found in repository." >&2
         return 0
     fi
 
@@ -133,7 +196,7 @@ install_one() {
     local archive="${CACHE_DIR}/${filename}"
     if [ ! -f "${archive}" ]; then
         echo "Downloading ${real_name}..."
-        curl -fL --progress-bar "${MIRROR}/${repo}/${filename}" -o "${archive}"
+        curl_mirror "${repo}/${filename}" "${archive}"
     fi
 
     echo "Installing ${real_name}..."
@@ -147,18 +210,24 @@ install_one() {
     mv "${VERSIONS_FILE}.tmp" "${VERSIONS_FILE}"
 }
 
-configure_firefox_if_installed() {
+run_post_hooks() {
     if [ -x "${ROOTFS}/usr/lib/firefox/firefox" ] || [ -x "${ROOTFS}/usr/bin/firefox" ]; then
         mkdir -p "${ROOTFS}/usr/lib/firefox/defaults/pref"
         cat > "${ROOTFS}/usr/lib/firefox/defaults/pref/linx-prefs.js" <<'JSEOF'
 pref("gfx.webrender.all", true);
+pref("gfx.webrender.software", true);
 pref("gfx.webrender.compositor", false);
+pref("gfx.x11-egl.force-disabled", true);
+pref("widget.dmabuf.enabled", false);
+pref("layers.acceleration.disabled", false);
 pref("media.ffmpeg.vaapi.enabled", false);
-pref("browser.tabs.inTitlebar", 0);
+pref("browser.tabs.inTitlebar", 1);
+pref("layout.css.devPixelsPerPx", "1.25");
 pref("browser.shell.checkDefaultBrowser", false);
+pref("browser.aboutwelcome.enabled", false);
+pref("datareporting.policy.dataSubmissionEnabled", false);
 pref("toolkit.telemetry.enabled", false);
 JSEOF
-        echo "Firefox desktop configured. Launch it directly from Linx Home."
     fi
     if [ ! -s "${ROOTFS}/etc/machine-id" ]; then
         mkdir -p "${ROOTFS}/etc" "${ROOTFS}/var/lib/dbus"
@@ -171,17 +240,32 @@ JSEOF
     if command -v gdk-pixbuf-query-loaders >/dev/null 2>&1; then
         gdk-pixbuf-query-loaders --update-cache 2>/dev/null || true
     fi
+    if command -v linx-ctl >/dev/null 2>&1; then
+        linx-ctl reload-bouncers >/dev/null 2>&1 || true
+    fi
 }
 
 cmd="${1:-help}"
 shift || true
 
+# Parse flags cleanly (so `pkg install -y foo` or `pkg upgrade -y` never treats `-y` as a package!)
+ARGS=()
+for arg in "$@"; do
+    case "${arg}" in
+        -y|--yes|--noconfirm|-f|--force) ;;
+        *) ARGS+=("${arg}") ;;
+    esac
+done
+
 case "${cmd}" in
-    update)
+    update|upd)
         update_db
+        maybe_upgrade_linx_core
+        command -v linx-ctl >/dev/null 2>&1 && linx-ctl reload-bouncers >/dev/null 2>&1 || true
         ;;
-    upgrade)
+    upgrade|up|full-upgrade)
         update_db
+        maybe_upgrade_linx_core
         if [ -s "${INSTALLED_FILE}" ]; then
             echo "Checking installed packages for updates (delta-only)..."
             upgraded=0
@@ -192,7 +276,7 @@ case "${cmd}" in
                 dir="${found#*|}"
                 latest_fn=$(get_field "${dir}" "FILENAME" | head -n 1)
                 cur_fn=$(grep "^${p}=" "${VERSIONS_FILE}" 2>/dev/null | head -n 1 | cut -d= -f2- || true)
-                if [ -n "${latest_fn}" ] && [ "${latest_fn}" != "${cur_fn}" ]; then
+                if [ -n "${latest_fn}" ] && [ -n "${cur_fn}" ] && [ "${latest_fn}" != "${cur_fn}" ]; then
                     grep -vx "${p}" "${INSTALLED_FILE}" > "${INSTALLED_FILE}.tmp" 2>/dev/null || true
                     mv "${INSTALLED_FILE}.tmp" "${INSTALLED_FILE}"
                     install_one "${p}"
@@ -205,11 +289,11 @@ case "${cmd}" in
                 echo "Upgraded ${upgraded} package(s)."
             fi
         fi
-        configure_firefox_if_installed
+        run_post_hooks
         echo "Upgrade complete."
         ;;
-    search)
-        q="${1:-}"
+    search|se)
+        q="${ARGS[0]:-}"
         [ -z "${q}" ] && { usage; exit 1; }
         [ -d "${DB_DIR}/core" ] || update_db
         for repo in core extra; do
@@ -217,10 +301,34 @@ case "${cmd}" in
             find "${DB_DIR}/${repo}" -maxdepth 1 -mindepth 1 -type d -printf "%f\n" | grep -i "${q}" | sort | sed "s|^|${repo}/|" || true
         done
         ;;
-    install|in|i)
-        [ $# -eq 0 ] && { usage; exit 1; }
+    show|info-pkg)
+        q="${ARGS[0]:-}"
+        [ -z "${q}" ] && { usage; exit 1; }
         [ -d "${DB_DIR}/core" ] || update_db
-        for p in "$@"; do
+        if found=$(find_pkg_dir "${q}"); then
+            repo="${found%%|*}"
+            dir="${found#*|}"
+            name=$(get_field "${dir}" "NAME" | head -n 1)
+            ver=$(get_field "${dir}" "VERSION" | head -n 1)
+            desc=$(get_field "${dir}" "DESC" | head -n 1)
+            csize=$(get_field "${dir}" "CSIZE" | head -n 1)
+            isize=$(get_field "${dir}" "ISIZE" | head -n 1)
+            dl_mb=$(awk -v b="${csize:-0}" 'BEGIN { printf "%.2f MB", b / 1048576 }')
+            in_mb=$(awk -v b="${isize:-0}" 'BEGIN { printf "%.2f MB", b / 1048576 }')
+            echo "Package:        ${repo}/${name}"
+            echo "Version:        ${ver}"
+            echo "Description:    ${desc}"
+            echo "Download Size:  ${dl_mb}"
+            echo "Installed Size: ${in_mb}"
+        else
+            echo "Package '${q}' not found." >&2
+            exit 1
+        fi
+        ;;
+    install|in|i|add)
+        [ ${#ARGS[@]} -eq 0 ] && { usage; exit 1; }
+        [ -d "${DB_DIR}/core" ] || update_db
+        for p in "${ARGS[@]}"; do
             if [ "${p}" = "firefox" ]; then
                 for dep_extra in systemd-libs dbus gtk3 librsvg ttf-dejavu alsa-lib firefox; do
                     install_one "${dep_extra}"
@@ -229,22 +337,29 @@ case "${cmd}" in
                 install_one "${p}"
             fi
         done
-        configure_firefox_if_installed
+        run_post_hooks
         echo "Done."
         ;;
-    remove|rm)
-        target="${1:-}"
+    remove|rm|uninstall)
+        target="${ARGS[0]:-}"
         [ -z "${target}" ] && { usage; exit 1; }
         grep -vx "${target}" "${INSTALLED_FILE}" > "${INSTALLED_FILE}.tmp" 2>/dev/null || true
         mv "${INSTALLED_FILE}.tmp" "${INSTALLED_FILE}"
         echo "Removed ${target} from package index."
         ;;
-    list)
+    clean|autoclean)
+        before=$(du -sh "${CACHE_DIR}" 2>/dev/null | awk '{print $1}' || echo "0")
+        rm -f "${CACHE_DIR}"/*.pkg.tar.* 2>/dev/null || true
+        echo "Cleaned package cache (was ${before})."
+        ;;
+    list|list-installed)
         sort -u "${INSTALLED_FILE}"
         ;;
     info)
         echo "Packages: $(sort -u "${INSTALLED_FILE}" | wc -l) installed"
-        echo "Mirror:   ${MIRROR}"
+        echo "Cache:    $(du -sh "${CACHE_DIR}" 2>/dev/null | awk '{print $1}' || echo '0')"
+        echo "RootFS:   ${ROOTFS}"
+        echo "Mirror:   ${MIRRORS[0]}"
         ;;
     *)
         usage

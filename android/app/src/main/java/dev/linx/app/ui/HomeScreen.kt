@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Card
@@ -49,7 +50,6 @@ import androidx.compose.ui.unit.sp
 import dev.linx.app.nativebridge.HardwareProbeReport
 import dev.linx.app.runtime.AppIconType
 import dev.linx.app.runtime.LinxAppEntry
-import dev.linx.app.runtime.PerformanceProfile
 import dev.linx.app.runtime.RunningLinxApp
 import dev.linx.app.ui.theme.LinxColors
 
@@ -58,11 +58,13 @@ fun HomeScreen(
     probe: HardwareProbeReport?,
     apps: List<LinxAppEntry>,
     runningApps: List<RunningLinxApp>,
-    profile: PerformanceProfile,
+    resolutionLabel: String,
     rootfsInstalled: Boolean,
+    storageGranted: Boolean,
     onLaunchApp: (LinxAppEntry) -> Unit,
     onSwitchRunningApp: (RunningLinxApp) -> Unit,
     onCloseRunningApp: (RunningLinxApp) -> Unit,
+    onQuickSetupStorage: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     Column(
@@ -88,10 +90,10 @@ fun HomeScreen(
             )
 
             Surface(
+                onClick = onOpenSettings,
                 shape = RoundedCornerShape(999.dp),
                 color = LinxColors.Surface,
-                border = BorderStroke(0.8.dp, LinxColors.Border),
-                modifier = Modifier.clickable { onOpenSettings() }
+                border = BorderStroke(0.8.dp, LinxColors.Border)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -106,7 +108,7 @@ fun HomeScreen(
                     )
                     Spacer(modifier = Modifier.width(7.dp))
                     Text(
-                        text = shortGpuLabel(probe) + " · " + profile.label,
+                        text = "${shortGpuLabel(probe)} · $resolutionLabel",
                         color = LinxColors.TextSecondary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -119,14 +121,13 @@ fun HomeScreen(
 
         // Subtle Setup Card (shown only when base system isn't imported yet)
         if (!rootfsInstalled) {
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             Card(
+                onClick = onOpenSettings,
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = LinxColors.Surface),
                 border = BorderStroke(0.8.dp, LinxColors.Border),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenSettings() }
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -162,11 +163,46 @@ fun HomeScreen(
                     }
                 }
             }
+        } else if (!storageGranted) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Surface(
+                onClick = onQuickSetupStorage,
+                shape = RoundedCornerShape(16.dp),
+                color = LinxColors.Surface,
+                border = BorderStroke(0.8.dp, LinxColors.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = LinxColors.Cyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Enable shared storage (~/storage → /sdcard)",
+                        color = LinxColors.TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "Grant",
+                        color = LinxColors.Cyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
 
         // Active Sessions Strip
         if (runningApps.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(20.dp))
             Text(
                 text = "Active",
                 color = LinxColors.TextSecondary,
@@ -177,10 +213,10 @@ fun HomeScreen(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(runningApps, key = { it.id }) { running ->
                     Surface(
+                        onClick = { onSwitchRunningApp(running) },
                         shape = RoundedCornerShape(14.dp),
                         color = LinxColors.Surface,
-                        border = BorderStroke(0.8.dp, LinxColors.Border),
-                        modifier = Modifier.clickable { onSwitchRunningApp(running) }
+                        border = BorderStroke(0.8.dp, LinxColors.Border)
                     ) {
                         Row(
                             modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
@@ -217,7 +253,7 @@ fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
         Text(
             text = "Apps",
@@ -238,6 +274,7 @@ fun HomeScreen(
             items(apps, key = { it.id }) { app ->
                 LinxAppTile(
                     app = app,
+                    isRunning = runningApps.any { it.id == app.id },
                     onClick = { onLaunchApp(app) }
                 )
             }
@@ -248,16 +285,16 @@ fun HomeScreen(
 @Composable
 private fun LinxAppTile(
     app: LinxAppEntry,
+    isRunning: Boolean,
     onClick: () -> Unit
 ) {
     val (icon, tint) = appIconAndTint(app.iconType)
     Card(
+        onClick = onClick,
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = LinxColors.Surface),
-        border = BorderStroke(0.8.dp, LinxColors.Border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
+        border = BorderStroke(0.8.dp, if (isRunning) tint.copy(alpha = 0.45f) else LinxColors.Border),
+        modifier = Modifier.fillMaxWidth()
     ) {
         Box(
             modifier = Modifier
@@ -265,7 +302,7 @@ private fun LinxAppTile(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            tint.copy(alpha = 0.08f),
+                            tint.copy(alpha = 0.09f),
                             Color.Transparent
                         )
                     )
@@ -273,19 +310,34 @@ private fun LinxAppTile(
                 .padding(18.dp)
         ) {
             Column {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(tint.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = app.name,
-                        tint = tint,
-                        modifier = Modifier.size(25.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(tint.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = app.name,
+                            tint = tint,
+                            modifier = Modifier.size(25.dp)
+                        )
+                    }
+                    if (isRunning) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(LinxColors.Emerald)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(18.dp))
                 Text(

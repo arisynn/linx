@@ -1,0 +1,50 @@
+#!/bin/bash
+# linx-setup-storage — Creates ~/storage/* symlinks to Android shared storage (/sdcard)
+# and triggers Android All Files Access permission dialog if not yet granted.
+set -euo pipefail
+
+HOME_DIR="/home/linx"
+STORAGE_DIR="${HOME_DIR}/storage"
+HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
+
+mkdir -p "${STORAGE_DIR}"
+
+declare -A LINKS=(
+    ["shared"]="/sdcard"
+    ["downloads"]="/sdcard/Download"
+    ["dcim"]="/sdcard/DCIM"
+    ["pictures"]="/sdcard/Pictures"
+    ["movies"]="/sdcard/Movies"
+    ["music"]="/sdcard/Music"
+    ["documents"]="/sdcard/Documents"
+)
+
+for name in "${!LINKS[@]}"; do
+    target="${LINKS[$name]}"
+    link_path="${STORAGE_DIR}/${name}"
+    rm -rf "${link_path}" 2>/dev/null || true
+    ln -s "${target}" "${link_path}"
+done
+
+if ls /sdcard/Download >/dev/null 2>&1; then
+    echo "✓ Storage sudah aktif!"
+    echo "  ~/storage/shared    -> /sdcard"
+    echo "  ~/storage/downloads -> /sdcard/Download"
+    echo "  ~/storage/dcim      -> /sdcard/DCIM"
+    echo "  ~/storage/pictures  -> /sdcard/Pictures"
+    exit 0
+fi
+
+echo "Meminta izin akses penyimpanan Android (All Files Access)..."
+mkdir -p "${HOME_BASE}/tmp"
+echo "setup_storage" > "${HOME_BASE}/tmp/linx_action.txt"
+
+for _ in $(seq 1 30); do
+    if ls /sdcard/Download >/dev/null 2>&1; then
+        echo "✓ Izin penyimpanan aktif! ~/storage siap dipakai."
+        exit 0
+    fi
+    sleep 0.5
+done
+
+echo "Symlink ~/storage/* sudah dibuat. Aktifkan 'Allow access to manage all files' untuk Linx jika diminta Android."

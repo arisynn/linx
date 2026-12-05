@@ -1,5 +1,5 @@
 #!/bin/bash
-# linx-firefox — Launches Firefox Desktop ARM64 with Adreno 750 Hardware WebRender
+# linx-firefox — Launches Firefox Desktop ARM64 with ARM64 NEON WebRender + EWMH widescreen UX
 set -euo pipefail
 
 export DISPLAY="${DISPLAY:-:0}"
@@ -7,42 +7,123 @@ export HOME="/home/linx"
 export XDG_CONFIG_HOME="/home/linx/.config"
 export XDG_CACHE_HOME="/home/linx/.cache"
 export XDG_RUNTIME_DIR="/tmp/xdg-runtime"
-export LD_LIBRARY_PATH="${LINX_ROOTFS}/usr/lib/firefox:${LINX_ROOTFS}/usr/lib:${LINX_ROOTFS}/lib"
-mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" "${XDG_RUNTIME_DIR}"
+mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" "${XDG_RUNTIME_DIR}" /home/linx/Downloads
 chmod 700 "${XDG_RUNTIME_DIR}"
 
-# Direct Adreno 750 Hardware GPU (Turnip KGSL + Zink) — disable DRI3 probe spam on Xvfb
-export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
-export LIBGL_DRI3_DISABLE="1"
-export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
-export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
-export TU_DEBUG="noconform"
+# Never export glibc LD_PRELOAD/LD_LIBRARY_PATH or broken Xvfb Zink GLX overrides into environment
+unset LD_PRELOAD LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER MOZ_WEBRENDER
 
-# Android non-root blocks CLONE_NEWUSER; app remains isolated inside Android SELinux sandbox
+# Keep Vulkan ICD ready for WebGPU / Vulkan compute on Adreno 750 Turnip KGSL
+export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+export TU_DEBUG="noconform"
+export LIBGL_DRI3_DISABLE="1"
+
+# GTK3 + Firefox X11 zero-sandbox setup (isolated inside Android app SELinux sandbox)
 export GDK_BACKEND="x11"
+export GDK_RENDERING="image"
+export MOZ_GTK_TITLEBAR_DECORATION="client"
 export MOZ_DISABLE_CONTENT_SANDBOX="1"
 export MOZ_DISABLE_RDD_SANDBOX="1"
 export MOZ_DISABLE_GMP_SANDBOX="1"
 export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX="1"
 export MOZ_DISABLE_UTILITY_SANDBOX="1"
 export MOZ_ENABLE_WAYLAND="0"
-export MOZ_X11_EGL="${MOZ_X11_EGL:-0}"
-export MOZ_WEBRENDER="${MOZ_WEBRENDER:-1}"
+export MOZ_X11_EGL="0"
 export NO_AT_BRIDGE="1"
 
-# Ensure safe WebRender prefs (avoid MOZ_CRASH when Xvfb lacks DRI3)
+FIREFOX_BIN=""
+if [ -x "/usr/lib/firefox/firefox" ]; then
+    FIREFOX_BIN="/usr/lib/firefox/firefox"
+elif [ -x "/usr/bin/firefox" ]; then
+    FIREFOX_BIN="/usr/bin/firefox"
+fi
+
+if [ -z "${FIREFOX_BIN}" ]; then
+    echo "Firefox belum terinstall. Jalankan: pkg install firefox" >&2
+    exit 1
+fi
+
+# Ensure X11 + linx-wm are running if invoked directly from Terminal
+HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
+if [ ! -f "${HOME_BASE}/tmp/fb/Xvfb_screen0" ] || [ ! -S /tmp/.X11-unix/X0 ]; then
+    linx-x11-start 1600 720 >/dev/null 2>&1 || true
+fi
+
+# Single-instance guard: avoid spawning duplicate Firefox processes on rotation / re-entry
+find_running_firefox_pid() {
+    local p cmd
+    for p in /proc/[0-9]*; do
+        local pid="${p#/proc/}"
+        [ "${pid}" = "$$" ] && continue
+        cmd="$(tr '\0' ' ' < "${p}/cmdline" 2>/dev/null || true)"
+        case "${cmd}" in
+            *"/usr/lib/firefox/firefox"*)
+                case "${cmd}" in
+                    *"-contentproc"*|*"crashreporter"*) ;;
+                    *) echo "${pid}"; return 0 ;;
+                esac
+                ;;
+        esac
+    done
+    return 1
+}
+
+if EXISTING_PID="$(find_running_firefox_pid)"; then
+    if [ $# -eq 0 ]; then
+        echo "[linx-firefox] Firefox already running (PID ${EXISTING_PID})."
+        exit 0
+    fi
+fi
+
+write_linx_prefs() {
+    local target="$1"
+    cat > "${target}" <<'JSEOF'
+user_pref("gfx.webrender.all", true);
+user_pref("gfx.webrender.software", true);
+user_pref("gfx.webrender.compositor", false);
+user_pref("gfx.x11-egl.force-disabled", true);
+user_pref("widget.dmabuf.enabled", false);
+user_pref("layers.acceleration.disabled", false);
+user_pref("media.ffmpeg.vaapi.enabled", false);
+user_pref("browser.tabs.inTitlebar", 1);
+user_pref("layout.css.devPixelsPerPx", "1.25");
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("toolkit.telemetry.enabled", false);
+user_pref("widget.gtk.overlay-scrollbars.enabled", true);
+JSEOF
+}
+
 if [ -d "/usr/lib/firefox/defaults/pref" ]; then
     cat > "/usr/lib/firefox/defaults/pref/linx-prefs.js" <<'JSEOF'
 pref("gfx.webrender.all", true);
+pref("gfx.webrender.software", true);
 pref("gfx.webrender.compositor", false);
+pref("gfx.x11-egl.force-disabled", true);
+pref("widget.dmabuf.enabled", false);
+pref("layers.acceleration.disabled", false);
 pref("media.ffmpeg.vaapi.enabled", false);
-pref("browser.tabs.inTitlebar", 0);
+pref("browser.tabs.inTitlebar", 1);
+pref("layout.css.devPixelsPerPx", "1.25");
 pref("browser.shell.checkDefaultBrowser", false);
+pref("browser.aboutwelcome.enabled", false);
+pref("browser.startup.homepage_override.mstone", "ignore");
+pref("datareporting.policy.dataSubmissionEnabled", false);
 pref("toolkit.telemetry.enabled", false);
 JSEOF
 fi
 
-# Auto-generate missing Linux desktop runtime caches once (Arch pacman post-install hooks)
+# Also apply user.js into any existing Firefox profiles so cached prefs from earlier runs are upgraded
+if [ -d "/home/linx/.mozilla/firefox" ]; then
+    for prof in /home/linx/.mozilla/firefox/*.default*; do
+        [ -d "${prof}" ] && write_linx_prefs "${prof}/user.js"
+    done
+fi
+
+# Auto-generate missing Linux desktop runtime caches once
 if [ ! -s /etc/machine-id ]; then
     mkdir -p /etc /var/lib/dbus
     printf '0123456789abcdef0123456789abcdef\n' > /etc/machine-id
@@ -64,25 +145,12 @@ if command -v fc-cache >/dev/null 2>&1 && [ ! -f "${XDG_CACHE_HOME}/fontconfig/.
     fc-cache -f 2>/dev/null && touch "${XDG_CACHE_HOME}/fontconfig/.linx_ready" || true
 fi
 
-# Start session D-Bus if installed and not running (only export address if socket comes up)
 if command -v dbus-daemon >/dev/null 2>&1 && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
     DBUS_SOCK="${XDG_RUNTIME_DIR}/dbus.sock"
     rm -f "${DBUS_SOCK}"
     if dbus-daemon --session --address="unix:path=${DBUS_SOCK}" --fork 2>/dev/null; then
         export DBUS_SESSION_BUS_ADDRESS="unix:path=${DBUS_SOCK}"
     fi
-fi
-
-FIREFOX_BIN=""
-if [ -x "/usr/lib/firefox/firefox" ]; then
-    FIREFOX_BIN="/usr/lib/firefox/firefox"
-elif [ -x "/usr/bin/firefox" ]; then
-    FIREFOX_BIN="/usr/bin/firefox"
-fi
-
-if [ -z "${FIREFOX_BIN}" ]; then
-    echo "Firefox is not installed yet. Run: pkg install firefox" >&2
-    exit 1
 fi
 
 exec "${FIREFOX_BIN}" "$@"

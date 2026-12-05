@@ -13,6 +13,10 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #include <mutex>
 #include <string>
 
@@ -34,6 +38,10 @@ struct MappedFb {
     uint8_t* ptr = nullptr;
     size_t size = 0;
     ino_t inode = 0;
+    uint64_t lastHash = 0;
+    void* lastSurfaceId = nullptr;
+    uint32_t lastW = 0;
+    uint32_t lastH = 0;
 
     void closeMapping() {
         if (ptr && ptr != MAP_FAILED) {
@@ -46,6 +54,10 @@ struct MappedFb {
         fd = -1;
         size = 0;
         inode = 0;
+        lastHash = 0;
+        lastSurfaceId = nullptr;
+        lastW = 0;
+        lastH = 0;
         path.clear();
     }
 };
@@ -91,6 +103,53 @@ inline uint32_t readBe32(const uint8_t* p) {
     return ntohl(v);
 }
 
+// Ultra-fast 64-bit frame hash so static screens skip ANativeWindow lock/copy/post completely
+uint64_t hashFramebuffer(const uint8_t* base, uint32_t width, uint32_t height, uint32_t bytesPerLine) {
+    uint64_t h = 14695981039346656037ULL;
+    const size_t rowU64 = (static_cast<size_t>(width) * 4u) / 8u;
+    for (uint32_t y = 0; y < height; y += 2) {
+        const auto* row = reinterpret_cast<const uint64_t*>(base + static_cast<size_t>(y) * bytesPerLine);
+        for (size_t x = 0; x < rowU64; x += 2) {
+            h ^= row[x];
+            h *= 1099511628211ULL;
+        }
+    }
+    // Also include odd bottom/right edge samples so tiny cursor/caret blinks never miss
+    for (uint32_t y = 1; y < height; y += 7) {
+        const auto* row = reinterpret_cast<const uint64_t*>(base + static_cast<size_t>(y) * bytesPerLine);
+        for (size_t x = 1; x < rowU64; x += 5) {
+            h ^= row[x];
+            h *= 1099511628211ULL;
+        }
+    }
+    return h | 1ULL;
+}
+
+inline void copyRowBgrxToRgba(const uint32_t* srcRow, uint32_t* dstRow, uint32_t count) {
+    uint32_t x = 0;
+#if defined(__aarch64__)
+    const uint8_t* s8 = reinterpret_cast<const uint8_t*>(srcRow);
+    uint8_t* d8 = reinterpret_cast<uint8_t*>(dstRow);
+    const uint8x16_t alphaFF = vdupq_n_u8(0xFF);
+    for (; x + 16 <= count; x += 16) {
+        uint8x16x4_t bgrx = vld4q_u8(s8 + (x << 2));
+        uint8x16x4_t rgba;
+        rgba.val[0] = bgrx.val[2];  // R
+        rgba.val[1] = bgrx.val[1];  // G
+        rgba.val[2] = bgrx.val[0];  // B
+        rgba.val[3] = alphaFF;      // A = 255
+        vst4q_u8(d8 + (x << 2), rgba);
+    }
+#endif
+    for (; x < count; ++x) {
+        uint32_t px = srcRow[x];
+        uint32_t r = (px >> 16) & 0xFFu;
+        uint32_t g = (px >> 8) & 0xFFu;
+        uint32_t b = px & 0xFFu;
+        dstRow[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
+    }
+}
+
 }  // namespace
 
 extern "C" JNIEXPORT jint JNICALL
@@ -122,7 +181,6 @@ Java_dev_linx_app_nativebridge_LinxSurfaceBridge_nativeBlitXwdToSurface(
         return 0;
     }
 
-    // XWDColor struct is 12 bytes per palette entry on 32-bit/standard XWD header
     size_t pixelOffset = static_cast<size_t>(headerSize) + static_cast<size_t>(ncolors) * 12u;
     size_t needed = pixelOffset + static_cast<size_t>(bytesPerLine) * static_cast<size_t>(height);
     if (needed > g_fb.size) {
@@ -132,6 +190,16 @@ Java_dev_linx_app_nativebridge_LinxSurfaceBridge_nativeBlitXwdToSurface(
     ANativeWindow* window = ANativeWindow_fromSurface(env, jSurface);
     if (!window) return 0;
 
+    const uint8_t* srcBase = g_fb.ptr + pixelOffset;
+    uint64_t frameHash = hashFramebuffer(srcBase, width, height, bytesPerLine);
+    if (frameHash == g_fb.lastHash &&
+        window == g_fb.lastSurfaceId &&
+        width == g_fb.lastW &&
+        height == g_fb.lastH) {
+        ANativeWindow_release(window);
+        return static_cast<jint>(((width & 0xFFFFu) << 16) | (height & 0xFFFFu));
+    }
+
     ANativeWindow_setBuffersGeometry(
         window,
         static_cast<int32_t>(width),
@@ -140,7 +208,6 @@ Java_dev_linx_app_nativebridge_LinxSurfaceBridge_nativeBlitXwdToSurface(
 
     ANativeWindow_Buffer buffer{};
     if (ANativeWindow_lock(window, &buffer, nullptr) == 0) {
-        const uint8_t* srcBase = g_fb.ptr + pixelOffset;
         auto* dstBase = static_cast<uint32_t*>(buffer.bits);
         uint32_t copyW = (static_cast<uint32_t>(buffer.width) < width) ? static_cast<uint32_t>(buffer.width) : width;
         uint32_t copyH = (static_cast<uint32_t>(buffer.height) < height) ? static_cast<uint32_t>(buffer.height) : height;
@@ -148,16 +215,13 @@ Java_dev_linx_app_nativebridge_LinxSurfaceBridge_nativeBlitXwdToSurface(
         for (uint32_t y = 0; y < copyH; ++y) {
             const auto* srcRow = reinterpret_cast<const uint32_t*>(srcBase + static_cast<size_t>(y) * bytesPerLine);
             uint32_t* dstRow = dstBase + static_cast<size_t>(y) * buffer.stride;
-            for (uint32_t x = 0; x < copyW; ++x) {
-                // Xvfb 24-bit XRGB (little-endian memory: B, G, R, X) -> Android RGBA_8888 (R, G, B, 0xFF)
-                uint32_t px = srcRow[x];
-                uint32_t r = (px >> 16) & 0xFFu;
-                uint32_t g = (px >> 8) & 0xFFu;
-                uint32_t b = px & 0xFFu;
-                dstRow[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
-            }
+            copyRowBgrxToRgba(srcRow, dstRow, copyW);
         }
         ANativeWindow_unlockAndPost(window);
+        g_fb.lastHash = frameHash;
+        g_fb.lastSurfaceId = window;
+        g_fb.lastW = width;
+        g_fb.lastH = height;
     }
 
     ANativeWindow_release(window);

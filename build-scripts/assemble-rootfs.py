@@ -332,12 +332,11 @@ def main() -> int:
             shutil.copy2(src, dst)
             os.chmod(dst, 0o755)
 
-        # Install pkg (Termux-style), linx-pkg alias, linx-open (+ xdg-open), linx-x11-start, linx-firefox
-        for script_name in ("pkg", "linx-open", "linx-x11-start", "linx-firefox"):
-            src = overlay_dir / "bin" / script_name
-            if not src.exists():
+        # Install all Linx CLI tools (pkg, linx-ctl, linx-setup-storage, rish, linx-firefox, linx-x11-start, etc.)
+        for src in sorted((overlay_dir / "bin").iterdir()):
+            if not src.is_file():
                 continue
-            dst = rootfs / "usr/bin" / script_name
+            dst = rootfs / "usr/bin" / src.name
             shutil.copy2(src, dst)
             os.chmod(dst, 0o755)
 

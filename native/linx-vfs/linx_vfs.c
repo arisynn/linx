@@ -1121,6 +1121,46 @@ static int parse_shebang(const char* path, char* interp_out, size_t interp_sz,
     return 1;
 }
 
+// Strip glibc-specific LD_PRELOAD / LD_LIBRARY_PATH before calling Android Bionic binaries
+// (/system/bin/sh, /system/bin/app_process for Shizuku rish, etc.) so Bionic linker64 never fails!
+static int build_clean_bionic_envp(char* const* src_env, char** out_envp, int max_env) {
+    int eidx = 0;
+    if (!src_env) {
+        out_envp[0] = NULL;
+        return 0;
+    }
+    for (int i = 0; src_env[i] != NULL && eidx < max_env - 1; ++i) {
+        if (strncmp(src_env[i], "LD_PRELOAD=", 11) == 0) continue;
+        if (strncmp(src_env[i], "LD_LIBRARY_PATH=", 16) == 0) continue;
+        if (strncmp(src_env[i], "LINX_SELF_EXE=", 14) == 0) continue;
+        out_envp[eidx++] = src_env[i];
+    }
+    out_envp[eidx] = NULL;
+    return eidx;
+}
+
+// Shortcut $LINX_HOME/bin/<tool> host-bouncer symlinks straight to $LINX_ROOTFS/usr/bin/<tool>
+// when invoked from a glibc process (avoids an unnecessary /system/bin/sh hop).
+static const char* maybe_shortcut_host_bouncer(const char* path, const char* rootfs, char* out, size_t out_sz) {
+    if (!path || !rootfs) return path;
+    const char* linx_bin = getenv("LINX_BIN");
+    if (!linx_bin || !linx_bin[0]) return path;
+    size_t blen = strlen(linx_bin);
+    if (strncmp(path, linx_bin, blen) == 0 && path[blen] == '/') {
+        const char* name = path + blen + 1;
+        if (name[0] && name[0] != '.' && strchr(name, '/') == NULL && strcmp(name, "rish") != 0) {
+            int w = snprintf(out, out_sz, "%s/usr/bin/%s", rootfs, name);
+            if (w > 0 && (size_t)w < out_sz) {
+                RESOLVE_NEXT(int, access, (const char*, int));
+                if (real_access(out, X_OK) == 0) {
+                    return out;
+                }
+            }
+        }
+    }
+    return path;
+}
+
 int execve(const char* pathname, char* const argv[], char* const envp[]) {
     RESOLVE_NEXT(int, execve, (const char*, char* const[], char* const[]));
 
@@ -1136,7 +1176,10 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
         return real_execve(resolved, argv, envp);
     }
 
-    // 1. Handle #! scripts (e.g. #!/usr/bin/env bash or #!/bin/sh)
+    char shortcut_buf[PATH_MAX];
+    resolved = maybe_shortcut_host_bouncer(resolved, rootfs, shortcut_buf, sizeof(shortcut_buf));
+
+    // 1. Handle #! scripts (e.g. #!/usr/bin/env bash or #!/bin/sh or #!/system/bin/sh)
     char sb_interp[256];
     char sb_arg[256];
     if (parse_shebang(resolved, sb_interp, sizeof(sb_interp), sb_arg, sizeof(sb_arg))) {
@@ -1162,7 +1205,12 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
         return execve(ir, new_argv, envp);
     }
 
+    extern char** environ;
+    char* const* src_env = envp ? envp : environ;
+
     // 2. Route Arch ARM64 glibc ELFs through $LINX_ROOTFS/lib/ld-linux-aarch64.so.1
+    // Pass --library-path and --preload ONLY via ld-linux args (NEVER pollute environ!)
+    // so Go/raw-syscall binaries (agy) and Bionic tools (/system/bin/sh, rish) stay 100% clean.
     if (is_glibc_elf_needing_loader(resolved)) {
         char ld_path[512];
         char lib_path[1536];
@@ -1193,32 +1241,27 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
         }
         new_argv[idx] = NULL;
 
-        // Guarantee essential Linx VFS env vars + accurate LINX_SELF_EXE (/proc/self/exe) survive child exec
         char virtual_exe[512];
         snprintf(virtual_exe, sizeof(virtual_exe), "%s", resolved);
         linx_untranslate_path(virtual_exe, sizeof(virtual_exe));
 
-        extern char** environ;
-        char* const* src_env = envp ? envp : environ;
         int envc = 0;
-        int has_rootfs = 0, has_preload = 0, has_libpath = 0, has_tunables = 0;
+        int has_rootfs = 0, has_tunables = 0;
         if (src_env) {
             while (src_env[envc] != NULL) {
                 if (strncmp(src_env[envc], "LINX_ROOTFS=", 12) == 0) has_rootfs = 1;
-                else if (strncmp(src_env[envc], "LD_PRELOAD=", 11) == 0) has_preload = 1;
-                else if (strncmp(src_env[envc], "LD_LIBRARY_PATH=", 16) == 0) has_libpath = 1;
                 else if (strncmp(src_env[envc], "GLIBC_TUNABLES=", 15) == 0) has_tunables = 1;
                 envc++;
             }
         }
-        char* new_envp[envc + 7];
+        char* new_envp[envc + 5];
         char ev_rootfs[544];
-        char ev_preload[1056];
-        char ev_libpath[1568];
         char ev_selfexe[544];
         int eidx = 0;
         for (int i = 0; i < envc; ++i) {
             if (strncmp(src_env[i], "LINX_SELF_EXE=", 14) == 0) continue;
+            if (strncmp(src_env[i], "LD_PRELOAD=", 11) == 0) continue;
+            if (strncmp(src_env[i], "LD_LIBRARY_PATH=", 16) == 0) continue;
             new_envp[eidx++] = src_env[i];
         }
         snprintf(ev_selfexe, sizeof(ev_selfexe), "LINX_SELF_EXE=%s", virtual_exe);
@@ -1226,14 +1269,6 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
         if (!has_rootfs) {
             snprintf(ev_rootfs, sizeof(ev_rootfs), "LINX_ROOTFS=%s", rootfs);
             new_envp[eidx++] = ev_rootfs;
-        }
-        if (!has_preload) {
-            snprintf(ev_preload, sizeof(ev_preload), "LD_PRELOAD=%s", preload_path);
-            new_envp[eidx++] = ev_preload;
-        }
-        if (!has_libpath) {
-            snprintf(ev_libpath, sizeof(ev_libpath), "LD_LIBRARY_PATH=%s", lib_path);
-            new_envp[eidx++] = ev_libpath;
         }
         if (!has_tunables) {
             new_envp[eidx++] = (char*)"GLIBC_TUNABLES=glibc.pthread.rseq=0";
@@ -1243,7 +1278,14 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
         return real_execve(ld_path, new_argv, new_envp);
     }
 
-    return real_execve(resolved, argv, envp);
+    // 3. Android Bionic binary (/system/bin/sh, /system/bin/app_process, etc.): strip glibc LD_* vars!
+    int envc = 0;
+    if (src_env) {
+        while (src_env[envc] != NULL) envc++;
+    }
+    char* bionic_envp[envc + 2];
+    build_clean_bionic_envp(src_env, bionic_envp, envc + 2);
+    return real_execve(resolved, argv, bionic_envp);
 }
 
 // Resolve a command name (without '/') against $PATH inside $LINX_ROOTFS
@@ -1368,6 +1410,9 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
         return real_posix_spawn(pid, resolved, file_actions, attrp, argv, envp);
     }
 
+    char shortcut_buf[PATH_MAX];
+    resolved = maybe_shortcut_host_bouncer(resolved, rootfs, shortcut_buf, sizeof(shortcut_buf));
+
     char sb_interp[256];
     char sb_arg[256];
     if (parse_shebang(resolved, sb_interp, sizeof(sb_interp), sb_arg, sizeof(sb_arg))) {
@@ -1384,6 +1429,8 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
         new_argv[idx] = NULL;
         return linx_spawn_common(pid, ir, file_actions, attrp, new_argv, envp);
     }
+
+    char* const* src_env = envp ? envp : environ;
 
     if (is_glibc_elf_needing_loader(resolved)) {
         char ld_path[512];
@@ -1413,26 +1460,23 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
         snprintf(virtual_exe, sizeof(virtual_exe), "%s", resolved);
         linx_untranslate_path(virtual_exe, sizeof(virtual_exe));
 
-        char* const* src_env = envp ? envp : environ;
         int envc = 0;
-        int has_rootfs = 0, has_preload = 0, has_libpath = 0, has_tunables = 0;
+        int has_rootfs = 0, has_tunables = 0;
         if (src_env) {
             while (src_env[envc] != NULL) {
                 if (strncmp(src_env[envc], "LINX_ROOTFS=", 12) == 0) has_rootfs = 1;
-                else if (strncmp(src_env[envc], "LD_PRELOAD=", 11) == 0) has_preload = 1;
-                else if (strncmp(src_env[envc], "LD_LIBRARY_PATH=", 16) == 0) has_libpath = 1;
                 else if (strncmp(src_env[envc], "GLIBC_TUNABLES=", 15) == 0) has_tunables = 1;
                 envc++;
             }
         }
-        char* new_envp[envc + 7];
+        char* new_envp[envc + 5];
         char ev_rootfs[544];
-        char ev_preload[1056];
-        char ev_libpath[1568];
         char ev_selfexe[544];
         int eidx = 0;
         for (int i = 0; i < envc; ++i) {
             if (strncmp(src_env[i], "LINX_SELF_EXE=", 14) == 0) continue;
+            if (strncmp(src_env[i], "LD_PRELOAD=", 11) == 0) continue;
+            if (strncmp(src_env[i], "LD_LIBRARY_PATH=", 16) == 0) continue;
             new_envp[eidx++] = src_env[i];
         }
         snprintf(ev_selfexe, sizeof(ev_selfexe), "LINX_SELF_EXE=%s", virtual_exe);
@@ -1440,14 +1484,6 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
         if (!has_rootfs) {
             snprintf(ev_rootfs, sizeof(ev_rootfs), "LINX_ROOTFS=%s", rootfs);
             new_envp[eidx++] = ev_rootfs;
-        }
-        if (!has_preload) {
-            snprintf(ev_preload, sizeof(ev_preload), "LD_PRELOAD=%s", preload_path);
-            new_envp[eidx++] = ev_preload;
-        }
-        if (!has_libpath) {
-            snprintf(ev_libpath, sizeof(ev_libpath), "LD_LIBRARY_PATH=%s", lib_path);
-            new_envp[eidx++] = ev_libpath;
         }
         if (!has_tunables) {
             new_envp[eidx++] = (char*)"GLIBC_TUNABLES=glibc.pthread.rseq=0";
@@ -1457,7 +1493,13 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
         return real_posix_spawn(pid, ld_path, file_actions, attrp, new_argv, new_envp);
     }
 
-    return real_posix_spawn(pid, resolved, file_actions, attrp, argv, envp);
+    int envc = 0;
+    if (src_env) {
+        while (src_env[envc] != NULL) envc++;
+    }
+    char* bionic_envp[envc + 2];
+    build_clean_bionic_envp(src_env, bionic_envp, envc + 2);
+    return real_posix_spawn(pid, resolved, file_actions, attrp, argv, bionic_envp);
 }
 
 int posix_spawn(pid_t* pid, const char* path,

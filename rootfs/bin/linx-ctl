@@ -1,0 +1,235 @@
+#!/bin/bash
+# linx-ctl (alias: linx) — System controller, diagnostics & host-bouncer manager for Linx & agy
+set -euo pipefail
+
+HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
+ROOTFS="${LINX_ROOTFS:-${HOME_BASE}/rootfs}"
+HOST_BIN="${HOME_BASE}/bin"
+ACTION_FILE="${HOME_BASE}/tmp/linx_action.txt"
+
+reload_bouncers() {
+    mkdir -p "${HOST_BIN}"
+    local bouncer="${HOST_BIN}/.linx-exec"
+    cat > "${bouncer}" <<'BEOF'
+#!/system/bin/sh
+unset LD_PRELOAD LD_LIBRARY_PATH
+TOOL="${0##*/}"
+BIN_DIR="${0%/*}"
+FILES_DIR="${BIN_DIR%/bin}"
+ROOTFS="${FILES_DIR}/rootfs"
+
+if [ "${TOOL}" = "rish" ]; then
+    exec "${ROOTFS}/usr/bin/rish" "$@"
+fi
+
+TARGET=""
+for cand in "${ROOTFS}/home/linx/.local/bin/${TOOL}" "${ROOTFS}/usr/local/bin/${TOOL}" "${ROOTFS}/usr/bin/${TOOL}" "${ROOTFS}/bin/${TOOL}"; do
+    if [ -x "${cand}" ]; then
+        TARGET="${cand}"
+        break
+    fi
+done
+
+if [ -z "${TARGET}" ]; then
+    echo "linx-exec: ${TOOL}: command not found" >&2
+    exit 127
+fi
+
+export LINX_HOME="${FILES_DIR}"
+export LINX_ROOTFS="${ROOTFS}"
+export LINX_BIN="${BIN_DIR}"
+export HOME="/home/linx"
+export TMPDIR="/tmp"
+export DISPLAY="${DISPLAY:-:0}"
+export LANG="C.UTF-8"
+export PATH="/home/linx/.local/bin:/usr/local/bin:/usr/bin:/bin:${BIN_DIR}:/system/bin:/system/xbin"
+export GLIBC_TUNABLES="glibc.pthread.rseq=0"
+export SSL_CERT_FILE="${ROOTFS}/etc/ssl/certs/ca-certificates.crt"
+
+# Check if target is a #! script so ld-linux runs its interpreter cleanly
+FIRST_LINE="$(head -n 1 "${TARGET}" 2>/dev/null || true)"
+case "${FIRST_LINE}" in
+    '#!'*/system/bin/sh*)
+        exec /system/bin/sh "${TARGET}" "$@"
+        ;;
+    '#!'*bash*|'#!'*/bin/sh*)
+        exec "${ROOTFS}/lib/ld-linux-aarch64.so.1" \
+            --argv0 "${TOOL}" \
+            --library-path "${ROOTFS}/usr/lib/firefox:${ROOTFS}/usr/lib:${ROOTFS}/lib" \
+            --preload "${ROOTFS}/usr/lib/liblinx_vfs.so:${ROOTFS}/usr/lib/libandroid-shmem.so" \
+            "${ROOTFS}/usr/bin/bash" "${TARGET}" "$@"
+        ;;
+    '#!'*python*)
+        PY_BIN="${ROOTFS}/usr/bin/python3"
+        [ -x "${PY_BIN}" ] || PY_BIN="${ROOTFS}/usr/bin/python"
+        exec "${ROOTFS}/lib/ld-linux-aarch64.so.1" \
+            --argv0 "${TOOL}" \
+            --library-path "${ROOTFS}/usr/lib/firefox:${ROOTFS}/usr/lib:${ROOTFS}/lib" \
+            --preload "${ROOTFS}/usr/lib/liblinx_vfs.so:${ROOTFS}/usr/lib/libandroid-shmem.so" \
+            "${PY_BIN}" "${TARGET}" "$@"
+        ;;
+esac
+
+exec "${ROOTFS}/lib/ld-linux-aarch64.so.1" \
+    --argv0 "${TOOL}" \
+    --library-path "${ROOTFS}/usr/lib/firefox:${ROOTFS}/usr/lib:${ROOTFS}/lib" \
+    --preload "${ROOTFS}/usr/lib/liblinx_vfs.so:${ROOTFS}/usr/lib/libandroid-shmem.so" \
+    "${TARGET}" "$@"
+BEOF
+    chmod 755 "${bouncer}"
+
+    # Symlink CLI executables into $HOST_BIN so raw-syscall programs (Go/agy!) find every tool in $PATH
+    local count=0
+    for dir in "${ROOTFS}/usr/bin" "${ROOTFS}/usr/local/bin" "${ROOTFS}/home/linx/.local/bin"; do
+        [ -d "${dir}" ] || continue
+        for f in "${dir}"/*; do
+            [ -e "${f}" ] || continue
+            local base="${f##*/}"
+            case "${base}" in
+                \[|test|rish_shizuku.dex|.*) continue ;;
+            esac
+            if [ -x "${f}" ] && [ ! -d "${f}" ]; then
+                ln -sf ".linx-exec" "${HOST_BIN}/${base}"
+                count=$((count + 1))
+            fi
+        done
+    done
+    # Ensure standard sh & bash aliases always exist
+    ln -sf ".linx-exec" "${HOST_BIN}/bash"
+    ln -sf ".linx-exec" "${HOST_BIN}/sh"
+    echo "[linx-ctl] Synced ${count} host bouncers in ${HOST_BIN}"
+}
+
+show_status() {
+    echo "=== Linx Runtime Status ==="
+    echo "RootFS:   ${ROOTFS}"
+    echo "HostBin:  ${HOST_BIN} ($(ls -1 "${HOST_BIN}" 2>/dev/null | wc -l) tools bridged for agy/Go)"
+    if ls /sdcard/Download >/dev/null 2>&1; then
+        echo "Storage:  ✓ Active (/sdcard R/W + ~/storage)"
+    else
+        echo "Storage:  ✗ Not granted yet (run: linx-setup-storage)"
+    fi
+    if [ -f "${HOST_BIN}/rish_shizuku.dex" ]; then
+        if timeout 2 rish -c "id" >/dev/null 2>&1; then
+            echo "Shizuku:  ✓ Connected ($(rish -c id 2>/dev/null))"
+        else
+            echo "Shizuku:  • rish ready (run 'rish' and allow Linx in Shizuku)"
+        fi
+    else
+        echo "Shizuku:  ✗ rish_shizuku.dex missing"
+    fi
+
+    local xpid wpid
+    xpid="$(cat /tmp/linx_xvfb.pid 2>/dev/null || true)"
+    wpid="$(cat /tmp/linx_wm.pid 2>/dev/null || true)"
+    local res
+    res="$(cat /tmp/linx_x11_res.txt 2>/dev/null || echo 'stopped')"
+    if [ -n "${xpid}" ] && [ -d "/proc/${xpid}" ]; then
+        echo "X11:      ✓ Running (${res}, Xvfb=${xpid}, linx-wm=${wpid:-?})"
+    else
+        echo "X11:      • Stopped"
+    fi
+
+    if [ -f "${HOME_BASE}/tmp/linx_windows.txt" ]; then
+        echo "Windows:"
+        sed 's/^/  /' "${HOME_BASE}/tmp/linx_windows.txt"
+    fi
+}
+
+cmd="${1:-status}"
+shift || true
+
+case "${cmd}" in
+    status|st)
+        show_status
+        ;;
+    reload-bouncers|bouncers)
+        reload_bouncers
+        ;;
+    x11)
+        sub="${1:-restart}"
+        shift || true
+        case "${sub}" in
+            start|restart)
+                for pidf in /tmp/linx_wm.pid /tmp/linx_xvfb.pid; do
+                    [ -f "${pidf}" ] && kill "$(cat "${pidf}" 2>/dev/null || echo 0)" 2>/dev/null || true
+                    rm -f "${pidf}"
+                done
+                linx-x11-start "${1:-1600}" "${2:-720}"
+                ;;
+            stop)
+                for pidf in /tmp/linx_wm.pid /tmp/linx_xvfb.pid; do
+                    [ -f "${pidf}" ] && kill "$(cat "${pidf}" 2>/dev/null || echo 0)" 2>/dev/null || true
+                    rm -f "${pidf}"
+                done
+                echo "X11 stopped."
+                ;;
+        esac
+        ;;
+    firefox|ff)
+        sub="${1:-start}"
+        shift || true
+        case "${sub}" in
+            stop)
+                for p in /proc/[0-9]*; do
+                    c="$(tr '\0' ' ' < "${p}/cmdline" 2>/dev/null || true)"
+                    case "${c}" in *"/firefox/firefox"*) kill "${p#/proc/}" 2>/dev/null || true ;; esac
+                done
+                echo "Firefox stopped."
+                ;;
+            restart)
+                "$0" firefox stop
+                sleep 0.4
+                nohup linx-firefox "$@" >/tmp/linx_app.log 2>&1 &
+                echo "Firefox restarted."
+                ;;
+            logs)
+                tail -n 50 /tmp/linx_app.log 2>/dev/null || echo "No /tmp/linx_app.log yet."
+                ;;
+            *)
+                nohup linx-firefox "$@" >/tmp/linx_app.log 2>&1 &
+                mkdir -p "${HOME_BASE}/tmp"
+                echo "open_display" > "${ACTION_FILE}"
+                echo "Firefox launched."
+                ;;
+        esac
+        ;;
+    storage)
+        exec linx-setup-storage
+        ;;
+    shizuku)
+        mkdir -p "${HOME_BASE}/tmp"
+        echo "open_shizuku" > "${ACTION_FILE}"
+        exec rish -c "id && uname -a"
+        ;;
+    display)
+        mkdir -p "${HOME_BASE}/tmp"
+        echo "open_display" > "${ACTION_FILE}"
+        ;;
+    settings)
+        mkdir -p "${HOME_BASE}/tmp"
+        echo "open_settings" > "${ACTION_FILE}"
+        ;;
+    logs)
+        echo "=== /tmp/linx_xvfb.log ==="
+        tail -n 20 /tmp/linx_xvfb.log 2>/dev/null || true
+        echo "=== /tmp/linx_wm.log ==="
+        tail -n 20 /tmp/linx_wm.log 2>/dev/null || true
+        echo "=== /tmp/linx_app.log ==="
+        tail -n 30 /tmp/linx_app.log 2>/dev/null || true
+        ;;
+    *)
+        cat <<EOF
+Linx System Controller (linx / linx-ctl)
+Usage:
+  linx status                 Live health check (X11, Windows, Storage, Shizuku, agy bridge)
+  linx firefox [restart|stop] Launch or manage Firefox Desktop
+  linx x11 [restart|stop]     Manage embedded X11 & linx-wm
+  linx storage                Setup ~/storage & request Android All Files Access
+  linx shizuku                Connect & verify Shizuku (rish)
+  linx reload-bouncers        Sync host command bouncers for Go / agy
+  linx display | settings     Open Linx Display or Settings UI
+  linx logs                   Show X11, Window Manager & App logs
+EOF
+        ;;
+esac

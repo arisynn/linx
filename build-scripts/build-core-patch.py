@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""
+Builds the slim Linx Core Delta Patch (~55 KB):
+  - usr/lib/liblinx_vfs.so (Zero-PRoot VFS, SELinux memfd, clean Bionic/Go exec)
+  - usr/lib/libandroid-shmem.so
+  - usr/bin/linx-wm (EWMH widescreen X11 Window Manager & XTest Input Daemon)
+  - usr/bin/{pkg,linx-pkg,linx-ctl,linx,linx-firefox,linx-x11-start,linx-setup-storage,termux-setup-storage,rish,linx-open,xdg-open,linx-diag}
+
+Embedded directly into android/app/src/main/assets/linx-core-patch.tar.gz AND published for `pkg upgrade`.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+
+MIRRORS = [
+    "http://mirror.archlinuxarm.org/aarch64",
+    "http://fl.us.mirror.archlinuxarm.org/aarch64",
+    "http://de.mirror.archlinuxarm.org/aarch64",
+]
+
+XCB_DEV_PKGS = ["xorgproto", "libxau", "libxdmcp", "libxcb", "xcb-util-keysyms"]
+
+
+def download_rel(rel_path: str, dest: Path) -> None:
+    last_err = None
+    for m in MIRRORS:
+        try:
+            req = urllib.request.Request(f"{m}/{rel_path}", headers={"User-Agent": "LinxCoreBuilder/0.5"})
+            with urllib.request.urlopen(req, timeout=40) as r, open(dest, "wb") as f:
+                shutil.copyfileobj(r, f)
+            return
+        except Exception as e:
+            last_err = e
+    raise RuntimeError(f"Failed to download {rel_path}: {last_err}")
+
+
+def fetch_minimal_xcb_sysroot(sysroot: Path, cache: Path) -> None:
+    db_file = cache / "extra.db"
+    download_rel("extra/extra.db", db_file)
+
+    pkg_files = {}
+    with tarfile.open(db_file, "r:*") as tf:
+        for member in tf.getmembers():
+            if not member.name.endswith("/desc"):
+                continue
+            f = tf.extractfile(member)
+            if not f:
+                continue
+            txt = f.read().decode("utf-8", errors="replace")
+            nm = re.search(r"%NAME%\n([^\n]+)", txt)
+            fn = re.search(r"%FILENAME%\n([^\n]+)", txt)
+            if nm and fn and nm.group(1).strip() in XCB_DEV_PKGS:
+                pkg_files[nm.group(1).strip()] = fn.group(1).strip()
+
+    for name in XCB_DEV_PKGS:
+        fn = pkg_files.get(name)
+        if not fn:
+            raise RuntimeError(f"Could not find {name} in extra.db")
+        arc = cache / fn
+        download_rel(f"extra/{fn}", arc)
+        subprocess.run(
+            [
+                "tar",
+                "--no-same-owner",
+                "--warning=no-unknown-keyword",
+                "--exclude=.PKGINFO",
+                "--exclude=.MTREE",
+                "--exclude=.BUILDINFO",
+                "--exclude=.INSTALL",
+                "-xf",
+                str(arc),
+                "-C",
+                str(sysroot),
+            ],
+            check=True,
+        )
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("Usage: build-core-patch.py <output_tar_gz>")
+        return 1
+
+    repo_root = Path(__file__).resolve().parent.parent
+    out_tar = Path(sys.argv[1]).resolve()
+    out_tar.parent.mkdir(parents=True, exist_ok=True)
+
+    # Run host path-translation unit tests first
+    subprocess.run(
+        [
+            "gcc",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            str(repo_root / "native/linx-vfs"),
+            str(repo_root / "native/linx-vfs/linx_path.c"),
+            str(repo_root / "native/linx-vfs/tests/test_vfs.c"),
+            "-o",
+            "/tmp/test_linx_vfs",
+        ],
+        check=True,
+    )
+    subprocess.run(["/tmp/test_linx_vfs"], check=True)
+
+    with tempfile.TemporaryDirectory(prefix="linx_core_") as tmp:
+        work = Path(tmp)
+        xcb_sys = work / "xcb-sysroot"
+        cache = work / "cache"
+        patch_root = work / "patch"
+        (patch_root / "usr/lib").mkdir(parents=True)
+        (patch_root / "usr/bin").mkdir(parents=True)
+        xcb_sys.mkdir()
+        cache.mkdir()
+
+        print("[core-patch] Cross-compiling liblinx_vfs.so & libandroid-shmem.so...")
+        subprocess.run(
+            [
+                "aarch64-linux-gnu-gcc",
+                "-shared",
+                "-fPIC",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Wno-unused-parameter",
+                "-Wl,-z,max-page-size=16384",
+                "-I",
+                str(repo_root / "native/linx-vfs"),
+                str(repo_root / "native/linx-vfs/linx_path.c"),
+                str(repo_root / "native/linx-vfs/linx_vfs.c"),
+                str(repo_root / "native/linx-vfs/linx_dns.c"),
+                "-ldl",
+                "-o",
+                str(patch_root / "usr/lib/liblinx_vfs.so"),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "aarch64-linux-gnu-gcc",
+                "-shared",
+                "-fPIC",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Wno-unused-parameter",
+                "-Wl,-z,max-page-size=16384",
+                str(repo_root / "native/linx-vfs/linx_shmem.c"),
+                "-lpthread",
+                "-o",
+                str(patch_root / "usr/lib/libandroid-shmem.so"),
+            ],
+            check=True,
+        )
+
+        print("[core-patch] Fetching minimal XCB headers/libs & cross-compiling linx-wm...")
+        fetch_minimal_xcb_sysroot(xcb_sys, cache)
+        subprocess.run(
+            [
+                "aarch64-linux-gnu-gcc",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Wl,-z,max-page-size=16384",
+                f"-I{xcb_sys}/usr/include",
+                f"-L{xcb_sys}/usr/lib",
+                f"-Wl,-rpath-link,{xcb_sys}/usr/lib",
+                str(repo_root / "native/linx-surface/linx_wm.c"),
+                "-lxcb",
+                "-lxcb-xtest",
+                "-lxcb-keysyms",
+                "-o",
+                str(patch_root / "usr/bin/linx-wm"),
+            ],
+            check=True,
+        )
+        subprocess.run(["aarch64-linux-gnu-strip", str(patch_root / "usr/bin/linx-wm")], check=True)
+        os.chmod(patch_root / "usr/bin/linx-wm", 0o755)
+
+        for script in (repo_root / "rootfs/bin").iterdir():
+            if script.is_file():
+                dst = patch_root / "usr/bin" / script.name
+                shutil.copy2(script, dst)
+                os.chmod(dst, 0o755)
+
+        xdg = patch_root / "usr/bin/xdg-open"
+        if xdg.exists() or xdg.is_symlink():
+            xdg.unlink()
+        xdg.symlink_to("linx-open")
+
+        subprocess.run(
+            ["tar", "--format=ustar", "-czf", str(out_tar), "-C", str(patch_root), "."],
+            check=True,
+        )
+
+    sz_kb = out_tar.stat().st_size / 1024.0
+    print(f"[core-patch] Built {out_tar} ({sz_kb:.1f} KB)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

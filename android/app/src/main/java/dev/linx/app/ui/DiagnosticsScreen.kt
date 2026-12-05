@@ -3,7 +3,6 @@ package dev.linx.app.ui
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,14 +49,22 @@ import dev.linx.app.ui.theme.LinxColors
 fun DiagnosticsScreen(
     probe: HardwareProbeReport?,
     profile: PerformanceProfile,
+    resolvedResolution: String,
     rootfsInstalled: Boolean,
+    storageGranted: Boolean,
+    shizukuInstalled: Boolean,
+    rishReady: Boolean,
     audioActive: Boolean,
     installStatusText: String,
     isInstallingBundle: Boolean,
     trackpadSensitivity: Float,
     naturalScroll: Boolean,
     onSelectProfile: (PerformanceProfile) -> Unit,
+    onSetupStorage: () -> Unit,
+    onConnectShizuku: () -> Unit,
+    onOpenShizukuApp: () -> Unit,
     onImportBundle: () -> Unit,
+    onRunPkgUpgrade: () -> Unit,
     onInstallFirefoxInTerminal: () -> Unit,
     onSensitivityChange: (Float) -> Unit,
     onNaturalScrollChange: (Boolean) -> Unit,
@@ -81,8 +88,8 @@ fun DiagnosticsScreen(
             fontWeight = FontWeight.Bold
         )
 
-        // Display & Performance
-        SettingsGroup(title = "Display") {
+        // Display & Widescreen Resolution
+        SettingsGroup(title = "Display ($resolvedResolution)") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -90,12 +97,11 @@ fun DiagnosticsScreen(
                 PerformanceProfile.entries.forEach { item ->
                     val selected = item == profile
                     Surface(
+                        onClick = { onSelectProfile(item) },
                         shape = RoundedCornerShape(12.dp),
                         color = if (selected) LinxColors.Cyan.copy(alpha = 0.16f) else LinxColors.SurfaceElevated,
                         border = BorderStroke(0.8.dp, if (selected) LinxColors.Cyan else LinxColors.Border),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onSelectProfile(item) }
+                        modifier = Modifier.weight(1f)
                     ) {
                         Column(
                             modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
@@ -170,11 +176,70 @@ fun DiagnosticsScreen(
             )
         }
 
-        // Packages & Storage
+        // Storage & Shizuku Integrations
+        SettingsGroup(title = "Access & Shizuku") {
+            InfoRow(
+                label = "Shared Storage",
+                value = if (storageGranted) "Active (~/storage → /sdcard)" else "Permission needed",
+                healthy = storageGranted
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onSetupStorage,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.8.dp, if (storageGranted) LinxColors.Border else LinxColors.Cyan),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (storageGranted) "Refresh ~/storage Symlinks" else "Grant Storage Access (/sdcard)",
+                    color = if (storageGranted) LinxColors.TextPrimary else LinxColors.Cyan,
+                    fontSize = 13.sp
+                )
+            }
+
+            HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 12.dp))
+
+            InfoRow(
+                label = "Shizuku (rish)",
+                value = when {
+                    shizukuInstalled && rishReady -> "Ready (rish available)"
+                    shizukuInstalled -> "Shizuku installed"
+                    else -> "Shizuku app not installed"
+                },
+                healthy = shizukuInstalled && rishReady
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onConnectShizuku,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(0.8.dp, LinxColors.Cyan),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (shizukuInstalled) "Test rish Shell" else "Get Shizuku",
+                        color = LinxColors.Cyan,
+                        fontSize = 12.5.sp
+                    )
+                }
+                if (shizukuInstalled) {
+                    OutlinedButton(
+                        onClick = onOpenShizukuApp,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.8.dp, LinxColors.Border),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Open Shizuku", color = LinxColors.TextPrimary, fontSize = 12.5.sp)
+                    }
+                }
+            }
+        }
+
+        // Packages & Runtime Updates
         SettingsGroup(title = "Packages") {
             InfoRow(
                 label = "Environment",
-                value = if (rootfsInstalled) "Installed" else "Not installed",
+                value = if (rootfsInstalled) "Installed (Core synced)" else "Not installed",
                 healthy = rootfsInstalled
             )
             if (installStatusText.isNotBlank()) {
@@ -187,16 +252,28 @@ fun DiagnosticsScreen(
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
-            Button(
+            if (rootfsInstalled) {
+                Button(
+                    onClick = onRunPkgUpgrade,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Cyan, contentColor = LinxColors.Bg),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Update & Upgrade (pkg upgrade)", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            OutlinedButton(
                 onClick = onImportBundle,
                 enabled = !isInstallingBundle,
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Cyan, contentColor = LinxColors.Bg),
+                border = BorderStroke(0.8.dp, LinxColors.Border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = if (isInstallingBundle) "Extracting..." else "Import Bundle (.tar.gz)",
-                    fontWeight = FontWeight.SemiBold
+                    color = LinxColors.TextPrimary,
+                    fontSize = 13.sp
                 )
             }
             if (rootfsInstalled) {
@@ -207,7 +284,7 @@ fun DiagnosticsScreen(
                     border = BorderStroke(0.8.dp, LinxColors.Border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Install Firefox via pkg", color = LinxColors.TextPrimary, fontSize = 13.sp)
+                    Text("Install / Repair Firefox via pkg", color = LinxColors.TextPrimary, fontSize = 13.sp)
                 }
             }
         }

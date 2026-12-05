@@ -1,15 +1,33 @@
 #!/bin/bash
-# linx-x11-start — Launches embedded zero-desktop X11 + linx-wm + Adreno 750 DirectGPU env
+# linx-x11-start — Launches embedded zero-desktop X11 + EWMH linx-wm
 set -euo pipefail
 
-W="${1:-1280}"
+W="${1:-1600}"
 H="${2:-720}"
-HOME_BASE="${LINX_HOME:-/data/data/dev.linx.app/files}"
+# Ensure even dimensions rounded to 8px for clean scanlines
+W=$(( (W / 8) * 8 ))
+H=$(( (H / 8) * 8 ))
+[ "$W" -lt 640 ] && W=640
+[ "$H" -lt 480 ] && H=480
+
+HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
 FB_DIR="${HOME_BASE}/tmp/fb"
+SOCK_PATH="${HOME_BASE}/tmp/linx_input.sock"
+RES_FILE="/tmp/linx_x11_res.txt"
 mkdir -p "${FB_DIR}" "${HOME_BASE}/tmp" /tmp/.X11-unix /var/lib/xkb
 chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 
-# Stop any stale Xvfb/linx-wm using PID files (zero external procps dependency)
+# Reuse live Xvfb + linx-wm if already running at the requested resolution
+if [ -f /tmp/linx_xvfb.pid ] && [ -f /tmp/linx_wm.pid ] && [ -f "${FB_DIR}/Xvfb_screen0" ] && [ -S "${SOCK_PATH}" ]; then
+    XPID="$(cat /tmp/linx_xvfb.pid 2>/dev/null || true)"
+    WPID="$(cat /tmp/linx_wm.pid 2>/dev/null || true)"
+    CUR_RES="$(cat "${RES_FILE}" 2>/dev/null || true)"
+    if [ -n "${XPID}" ] && [ -d "/proc/${XPID}" ] && [ -n "${WPID}" ] && [ -d "/proc/${WPID}" ] && [ "${CUR_RES}" = "${W}x${H}" ]; then
+        exit 0
+    fi
+fi
+
+# Stop any stale Xvfb/linx-wm using PID files
 for pidf in /tmp/linx_wm.pid /tmp/linx_xvfb.pid; do
     if [ -f "${pidf}" ]; then
         OLD_PID="$(cat "${pidf}" 2>/dev/null || true)"
@@ -17,30 +35,36 @@ for pidf in /tmp/linx_wm.pid /tmp/linx_xvfb.pid; do
         rm -f "${pidf}"
     fi
 done
-rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 "${FB_DIR}/Xvfb_screen0"
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 "${FB_DIR}/Xvfb_screen0" "${SOCK_PATH}" "${HOME_BASE}/tmp/linx_windows.txt"
+
+unset LD_PRELOAD LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER
 
 # Start Xvfb with mmap-backed framebuffer directly readable by LinxSurfaceActivity JNI
-# Disable MIT-SHM so GTK3/Firefox use direct Unix-socket XPutImage (avoids Android non-root SysV IPC mismatch)
 Xvfb :0 -screen 0 "${W}x${H}x24" -fbdir "${FB_DIR}" -ac -nolisten tcp -extension MIT-SHM >/tmp/linx_xvfb.log 2>&1 &
 XVFB_PID=$!
 echo "${XVFB_PID}" > /tmp/linx_xvfb.pid
+echo "${W}x${H}" > "${RES_FILE}"
 
-for _ in $(seq 1 40); do
-    if [ -f "${FB_DIR}/Xvfb_screen0" ]; then
+for _ in $(seq 1 50); do
+    if [ -f "${FB_DIR}/Xvfb_screen0" ] && [ -S /tmp/.X11-unix/X0 ]; then
         break
     fi
-    sleep 0.05
+    sleep 0.04
 done
 
 export DISPLAY=":0"
 export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
-export MESA_LOADER_DRIVER_OVERRIDE="zink"
-export GALLIUM_DRIVER="zink"
-export LIBGL_ALWAYS_SOFTWARE="0"
 export TU_DEBUG="noconform"
 
 linx-wm >/tmp/linx_wm.log 2>&1 &
 WM_PID=$!
 echo "${WM_PID}" > /tmp/linx_wm.pid
+
+for _ in $(seq 1 30); do
+    if [ -S "${SOCK_PATH}" ]; then
+        break
+    fi
+    sleep 0.03
+done
 
 echo "[linx-x11-start] DISPLAY=:0 (${W}x${H}) Xvfb=${XVFB_PID} linx-wm=${WM_PID} fb=${FB_DIR}/Xvfb_screen0"
