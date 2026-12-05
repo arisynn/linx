@@ -147,19 +147,12 @@ def patch_glibc_android_seccomp(rootfs: Path) -> None:
 
     svc_0 = struct.pack("<I", 0xD4000001)
     ret_enosys = struct.pack("<I", 0x928004A0)  # movn x0, #37 => x0 = -38 (-ENOSYS)
+    ret_zero = struct.pack("<I", 0xD2800000)    # movz x0, #0  => x0 = 0 (success no-op)
 
-    blocked = [
+    # Syscalls that must return -ENOSYS so glibc falls back to older syscalls
+    blocked_enosys = [
         (99, "set_robust_list"),
         (100, "get_robust_list"),
-        (143, "setregid"),
-        (144, "setgid"),
-        (145, "setreuid"),
-        (146, "setuid"),
-        (147, "setresuid"),
-        (149, "setresgid"),
-        (151, "setfsuid"),
-        (152, "setfsgid"),
-        (159, "setgroups"),
         (293, "rseq"),
         (435, "clone3"),
         (436, "close_range"),
@@ -178,10 +171,26 @@ def patch_glibc_android_seccomp(rootfs: Path) -> None:
         (458, "listmount"),
         (462, "mseal"),
     ]
+    # UID/GID dropping calls (e.g. Xvfb Popen calling setgid(getgid()) / setuid(getuid()))
+    # must return 0 (no-op success) inside Android's single-UID sandbox instead of failing!
+    blocked_noop_zero = [
+        (143, "setregid"),
+        (144, "setgid"),
+        (145, "setreuid"),
+        (146, "setuid"),
+        (147, "setresuid"),
+        (149, "setresgid"),
+        (151, "setfsuid"),
+        (152, "setfsgid"),
+        (159, "setgroups"),
+    ]
     targets = {}
-    for num, name in blocked:
-        targets[mov_x8(num)] = name
-        targets[mov_w8(num)] = name
+    for num, name in blocked_enosys:
+        targets[mov_x8(num)] = (name, ret_enosys)
+        targets[mov_w8(num)] = (name, ret_enosys)
+    for num, name in blocked_noop_zero:
+        targets[mov_x8(num)] = (name, ret_zero)
+        targets[mov_w8(num)] = (name, ret_zero)
 
     for rel in ("usr/lib/libc.so.6", "usr/lib/ld-linux-aarch64.so.1"):
         p = rootfs / rel
@@ -201,9 +210,11 @@ def patch_glibc_android_seccomp(rootfs: Path) -> None:
                         break
                     ins = bytes(data[pos : pos + 4])
                     if ins in targets:
-                        data[idx : idx + 4] = ret_enosys
+                        name, repl = targets[ins]
+                        data[idx : idx + 4] = repl
                         patched += 1
-                        print(f"[assemble] Patched {targets[ins]} in {rel} +0x{idx:x}")
+                        mode = "0" if repl == ret_zero else "-ENOSYS"
+                        print(f"[assemble] Patched {name} -> {mode} in {rel} +0x{idx:x}")
                         break
             i = idx + 4
         if patched:

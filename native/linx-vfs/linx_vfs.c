@@ -1059,3 +1059,13 @@ int posix_spawnp(pid_t* pid, const char* file,
     }
     return linx_spawn_common(pid, resolved, file_actions, attrp, argv, envp);
 }
+
+// --- Android single-UID sandbox no-ops for privilege-drop helpers (e.g. Xvfb Popen) ---
+int setuid(uid_t uid) { (void)uid; return 0; }
+int setgid(gid_t gid) { (void)gid; return 0; }
+int seteuid(uid_t uid) { (void)uid; return 0; }
+int setegid(gid_t gid) { (void)gid; return 0; }
+int setreuid(uid_t ruid, uid_t euid) { (void)ruid; (void)euid; return 0; }
+int setregid(gid_t rgid, gid_t egid) { (void)rgid; (void)egid; return 0; }
+int setresuid(uid_t ruid, uid_t euid, uid_t suid) { (void)ruid; (void)euid; (void)suid; return 0; }
+int setresgid(gid_t rgid, gid_t egid, gid_t sgid) { (void)rgid; (void)egid; (void)sgid; return 0; }
