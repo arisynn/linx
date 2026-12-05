@@ -119,13 +119,7 @@ class LinxEnvironment(private val appContext: Context) {
         ).firstOrNull { it.exists() }
     }
 
-    /**
-     * Synchronizes APK-bundled core assets:
-     * 1. Extracts rish_shizuku.dex (chmod 0400 for Android 14-16 app_process DCL rule).
-     * 2. Auto-applies assets/linx-core-patch.tar.gz (~55 KB) when APK versionCode advances!
-     * 3. Generates host-executable bouncers in $LINX_BIN so Go/raw-syscall binaries (agy!) work natively.
-     * 4. Sets up ~/storage/* symlinks and default GEMINI.md context for agy self-hosting.
-     */
+    // Synchronizes APK-bundled core assets (rish_shizuku.dex, linx-core-patch.tar.gz, host bouncers, ~/storage)
     fun syncBundledAssets() {
         ensureDirectories()
 
