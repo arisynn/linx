@@ -28,6 +28,7 @@ std::string g_sockPath;
 void playClientStream(int clientFd) {
     AAudioStreamBuilder* builder = nullptr;
     if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) {
+        close(clientFd);
         return;
     }
 
@@ -37,30 +38,48 @@ void playClientStream(int clientFd) {
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
     AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+    AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_MEDIA);
+    AAudioStreamBuilder_setContentType(builder, AAUDIO_CONTENT_TYPE_MOVIE);
+    AAudioStreamBuilder_setBufferCapacityInFrames(builder, 4800);
 
     AAudioStream* stream = nullptr;
     aaudio_result_t res = AAudioStreamBuilder_openStream(builder, &stream);
     AAudioStreamBuilder_delete(builder);
     if (res != AAUDIO_OK || !stream) {
         LOGE("AAudio openStream failed: %d", res);
+        close(clientFd);
         return;
     }
 
     AAudioStream_requestStart(stream);
-    std::vector<int16_t> pcm(2048);  // 1024 stereo frames (~21 ms)
-    const size_t frameBytes = 2 * sizeof(int16_t);
+    constexpr size_t kFrameBytes = 4;  // 2ch * int16_t
+    constexpr size_t kChunkBytes = 1024 * kFrameBytes;
+    std::vector<uint8_t> buf(kChunkBytes + kFrameBytes);
+    size_t carry = 0;
 
     while (g_audioRunning.load()) {
-        ssize_t n = recv(clientFd, pcm.data(), pcm.size() * sizeof(int16_t), 0);
-        if (n <= 0) break;
-        int32_t frames = static_cast<int32_t>(static_cast<size_t>(n) / frameBytes);
+        ssize_t n = recv(clientFd, buf.data() + carry, kChunkBytes, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+
+        size_t total = carry + static_cast<size_t>(n);
+        size_t alignedBytes = total - (total % kFrameBytes);
+        int32_t frames = static_cast<int32_t>(alignedBytes / kFrameBytes);
         if (frames > 0) {
-            AAudioStream_write(stream, pcm.data(), frames, 100000000LL);
+            AAudioStream_write(stream, buf.data(), frames, 200000000LL);
+        }
+        carry = total - alignedBytes;
+        if (carry > 0) {
+            memmove(buf.data(), buf.data() + alignedBytes, carry);
         }
     }
 
     AAudioStream_requestStop(stream);
     AAudioStream_close(stream);
+    close(clientFd);
 }
 
 void audioServerLoop(std::string sockPath) {
@@ -82,7 +101,7 @@ void audioServerLoop(std::string sockPath) {
     memcpy(addr.sun_path, sockPath.c_str(), sockPath.size() + 1);
 
     if (bind(sfd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-        listen(sfd, 4) != 0) {
+        listen(sfd, 16) != 0) {
         LOGE("bind/listen failed: %s", strerror(errno));
         close(sfd);
         g_audioRunning.store(false);
@@ -90,7 +109,7 @@ void audioServerLoop(std::string sockPath) {
     }
 
     g_serverFd = sfd;
-    LOGI("AAudio bridge ready on %s", sockPath.c_str());
+    LOGI("AAudio multi-stream bridge ready on %s", sockPath.c_str());
 
     while (g_audioRunning.load()) {
         pollfd pfd{};
@@ -100,8 +119,8 @@ void audioServerLoop(std::string sockPath) {
         if (r > 0 && (pfd.revents & POLLIN)) {
             int cfd = accept(sfd, nullptr, nullptr);
             if (cfd >= 0) {
-                playClientStream(cfd);
-                close(cfd);
+                // Spawn concurrent AAudio worker so multiple Firefox tabs mix natively in Android AudioFlinger
+                std::thread(playClientStream, cfd).detach();
             }
         }
     }

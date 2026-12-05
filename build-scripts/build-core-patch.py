@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Builds the slim Linx Core Delta Patch (~55 KB):
-  - usr/lib/liblinx_vfs.so (Zero-PRoot VFS, SELinux memfd, clean Bionic/Go exec)
+Builds the slim Linx Core Delta Patch (~60 KB):
+  - usr/lib/liblinx_vfs.so (Zero-PRoot VFS, SELinux memfd, unified real HOME/TMPDIR)
   - usr/lib/libandroid-shmem.so
-  - usr/bin/linx-wm (EWMH widescreen X11 Window Manager & XTest Input Daemon)
+  - usr/lib/alsa-lib/libasound_module_pcm_linx.so (ALSA ioplug -> Android AAudio stereo bridge!)
+  - etc/asound.conf (routes ALSA default -> plug -> linx 48kHz S16_LE stereo)
+  - usr/bin/linx-wm (Dynamic-Viewport EWMH X11 Window Manager & XTest Input Daemon)
   - usr/bin/{pkg,linx-pkg,linx-ctl,linx,linx-firefox,linx-x11-start,linx-setup-storage,termux-setup-storage,rish,linx-open,xdg-open,linx-diag}
-
-Embedded directly into android/app/src/main/assets/linx-core-patch.tar.gz AND published for `pkg upgrade`.
 """
 
 import os
@@ -25,14 +25,14 @@ MIRRORS = [
     "http://de.mirror.archlinuxarm.org/aarch64",
 ]
 
-XCB_DEV_PKGS = ["xorgproto", "libxau", "libxdmcp", "libxcb", "xcb-util-keysyms"]
+SYSROOT_DEV_PKGS = ["xorgproto", "libxau", "libxdmcp", "libxcb", "xcb-util-keysyms", "alsa-lib"]
 
 
 def download_rel(rel_path: str, dest: Path) -> None:
     last_err = None
     for m in MIRRORS:
         try:
-            req = urllib.request.Request(f"{m}/{rel_path}", headers={"User-Agent": "LinxCoreBuilder/0.5"})
+            req = urllib.request.Request(f"{m}/{rel_path}", headers={"User-Agent": "LinxCoreBuilder/0.6"})
             with urllib.request.urlopen(req, timeout=40) as r, open(dest, "wb") as f:
                 shutil.copyfileobj(r, f)
             return
@@ -41,7 +41,7 @@ def download_rel(rel_path: str, dest: Path) -> None:
     raise RuntimeError(f"Failed to download {rel_path}: {last_err}")
 
 
-def fetch_minimal_xcb_sysroot(sysroot: Path, cache: Path) -> None:
+def fetch_minimal_dev_sysroot(sysroot: Path, cache: Path) -> None:
     db_file = cache / "extra.db"
     download_rel("extra/extra.db", db_file)
 
@@ -56,10 +56,10 @@ def fetch_minimal_xcb_sysroot(sysroot: Path, cache: Path) -> None:
             txt = f.read().decode("utf-8", errors="replace")
             nm = re.search(r"%NAME%\n([^\n]+)", txt)
             fn = re.search(r"%FILENAME%\n([^\n]+)", txt)
-            if nm and fn and nm.group(1).strip() in XCB_DEV_PKGS:
+            if nm and fn and nm.group(1).strip() in SYSROOT_DEV_PKGS:
                 pkg_files[nm.group(1).strip()] = fn.group(1).strip()
 
-    for name in XCB_DEV_PKGS:
+    for name in SYSROOT_DEV_PKGS:
         fn = pkg_files.get(name)
         if not fn:
             raise RuntimeError(f"Could not find {name} in extra.db")
@@ -112,12 +112,13 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="linx_core_") as tmp:
         work = Path(tmp)
-        xcb_sys = work / "xcb-sysroot"
+        dev_sys = work / "dev-sysroot"
         cache = work / "cache"
         patch_root = work / "patch"
-        (patch_root / "usr/lib").mkdir(parents=True)
+        (patch_root / "usr/lib/alsa-lib").mkdir(parents=True)
         (patch_root / "usr/bin").mkdir(parents=True)
-        xcb_sys.mkdir()
+        (patch_root / "etc").mkdir(parents=True)
+        dev_sys.mkdir()
         cache.mkdir()
 
         print("[core-patch] Cross-compiling liblinx_vfs.so & libandroid-shmem.so...")
@@ -160,8 +161,8 @@ def main() -> int:
             check=True,
         )
 
-        print("[core-patch] Fetching minimal XCB headers/libs & cross-compiling linx-wm...")
-        fetch_minimal_xcb_sysroot(xcb_sys, cache)
+        print("[core-patch] Fetching minimal XCB + ALSA headers/libs & cross-compiling linx-wm + pcm_linx...")
+        fetch_minimal_dev_sysroot(dev_sys, cache)
         subprocess.run(
             [
                 "aarch64-linux-gnu-gcc",
@@ -169,9 +170,9 @@ def main() -> int:
                 "-Wall",
                 "-Wextra",
                 "-Wl,-z,max-page-size=16384",
-                f"-I{xcb_sys}/usr/include",
-                f"-L{xcb_sys}/usr/lib",
-                f"-Wl,-rpath-link,{xcb_sys}/usr/lib",
+                f"-I{dev_sys}/usr/include",
+                f"-L{dev_sys}/usr/lib",
+                f"-Wl,-rpath-link,{dev_sys}/usr/lib",
                 str(repo_root / "native/linx-surface/linx_wm.c"),
                 "-lxcb",
                 "-lxcb-xtest",
@@ -183,6 +184,51 @@ def main() -> int:
         )
         subprocess.run(["aarch64-linux-gnu-strip", str(patch_root / "usr/bin/linx-wm")], check=True)
         os.chmod(patch_root / "usr/bin/linx-wm", 0o755)
+
+        subprocess.run(
+            [
+                "aarch64-linux-gnu-gcc",
+                "-shared",
+                "-fPIC",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Wno-unused-parameter",
+                "-Wl,-z,max-page-size=16384",
+                f"-I{dev_sys}/usr/include",
+                f"-L{dev_sys}/usr/lib",
+                f"-Wl,-rpath-link,{dev_sys}/usr/lib",
+                str(repo_root / "native/linx-audio/pcm_linx.c"),
+                "-lasound",
+                "-o",
+                str(patch_root / "usr/lib/alsa-lib/libasound_module_pcm_linx.so"),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["aarch64-linux-gnu-strip", str(patch_root / "usr/lib/alsa-lib/libasound_module_pcm_linx.so")],
+            check=True,
+        )
+        os.chmod(patch_root / "usr/lib/alsa-lib/libasound_module_pcm_linx.so", 0o755)
+
+        (patch_root / "etc/asound.conf").write_text(
+            'pcm.linx_raw {\n'
+            '    type linx\n'
+            '}\n\n'
+            'pcm.!default {\n'
+            '    type plug\n'
+            '    slave {\n'
+            '        pcm "linx_raw"\n'
+            '        format S16_LE\n'
+            '        channels 2\n'
+            '        rate 48000\n'
+            '    }\n'
+            '}\n\n'
+            'ctl.!default {\n'
+            '    type null\n'
+            '}\n',
+            encoding="utf-8",
+        )
 
         for script in (repo_root / "rootfs/bin").iterdir():
             if script.is_file():

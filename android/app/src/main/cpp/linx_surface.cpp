@@ -103,19 +103,17 @@ inline uint32_t readBe32(const uint8_t* p) {
     return ntohl(v);
 }
 
-// Ultra-fast 64-bit frame hash so static screens skip ANativeWindow lock/copy/post completely
-uint64_t hashFramebuffer(const uint8_t* base, uint32_t width, uint32_t height, uint32_t bytesPerLine) {
-    uint64_t h = 14695981039346656037ULL;
-    const size_t rowU64 = (static_cast<size_t>(width) * 4u) / 8u;
-    for (uint32_t y = 0; y < height; y += 2) {
+uint64_t hashViewport(const uint8_t* base, uint32_t vpW, uint32_t vpH, uint32_t bytesPerLine) {
+    uint64_t h = 14695981039346656037ULL ^ (static_cast<uint64_t>(vpW) << 32) ^ vpH;
+    const size_t rowU64 = (static_cast<size_t>(vpW) * 4u) / 8u;
+    for (uint32_t y = 0; y < vpH; y += 2) {
         const auto* row = reinterpret_cast<const uint64_t*>(base + static_cast<size_t>(y) * bytesPerLine);
         for (size_t x = 0; x < rowU64; x += 2) {
             h ^= row[x];
             h *= 1099511628211ULL;
         }
     }
-    // Also include odd bottom/right edge samples so tiny cursor/caret blinks never miss
-    for (uint32_t y = 1; y < height; y += 7) {
+    for (uint32_t y = 1; y < vpH; y += 7) {
         const auto* row = reinterpret_cast<const uint64_t*>(base + static_cast<size_t>(y) * bytesPerLine);
         for (size_t x = 1; x < rowU64; x += 5) {
             h ^= row[x];
@@ -134,10 +132,10 @@ inline void copyRowBgrxToRgba(const uint32_t* srcRow, uint32_t* dstRow, uint32_t
     for (; x + 16 <= count; x += 16) {
         uint8x16x4_t bgrx = vld4q_u8(s8 + (x << 2));
         uint8x16x4_t rgba;
-        rgba.val[0] = bgrx.val[2];  // R
-        rgba.val[1] = bgrx.val[1];  // G
-        rgba.val[2] = bgrx.val[0];  // B
-        rgba.val[3] = alphaFF;      // A = 255
+        rgba.val[0] = bgrx.val[2];
+        rgba.val[1] = bgrx.val[1];
+        rgba.val[2] = bgrx.val[0];
+        rgba.val[3] = alphaFF;
         vst4q_u8(d8 + (x << 2), rgba);
     }
 #endif
@@ -157,7 +155,9 @@ Java_dev_linx_app_nativebridge_LinxSurfaceBridge_nativeBlitXwdToSurface(
     JNIEnv* env,
     jclass,
     jstring jFbPath,
-    jobject jSurface) {
+    jobject jSurface,
+    jint jCropW,
+    jint jCropH) {
     if (!jFbPath || !jSurface) return 0;
 
     const char* cPath = env->GetStringUTFChars(jFbPath, nullptr);
@@ -172,45 +172,48 @@ Java_dev_linx_app_nativebridge_LinxSurfaceBridge_nativeBlitXwdToSurface(
     if (g_fb.size < 100) return 0;
     uint32_t headerSize = readBe32(g_fb.ptr + 0);
     uint32_t fileVersion = readBe32(g_fb.ptr + 4);
-    uint32_t width = readBe32(g_fb.ptr + 16);
-    uint32_t height = readBe32(g_fb.ptr + 20);
+    uint32_t fbW = readBe32(g_fb.ptr + 16);
+    uint32_t fbH = readBe32(g_fb.ptr + 20);
     uint32_t bytesPerLine = readBe32(g_fb.ptr + 48);
     uint32_t ncolors = readBe32(g_fb.ptr + 76);
 
-    if (fileVersion != 7 || width == 0 || height == 0 || width > 4096 || height > 4096) {
+    if (fileVersion != 7 || fbW == 0 || fbH == 0 || fbW > 4096 || fbH > 4096) {
         return 0;
     }
 
     size_t pixelOffset = static_cast<size_t>(headerSize) + static_cast<size_t>(ncolors) * 12u;
-    size_t needed = pixelOffset + static_cast<size_t>(bytesPerLine) * static_cast<size_t>(height);
+    size_t needed = pixelOffset + static_cast<size_t>(bytesPerLine) * static_cast<size_t>(fbH);
     if (needed > g_fb.size) {
         return 0;
     }
+
+    uint32_t vpW = (jCropW > 0 && static_cast<uint32_t>(jCropW) <= fbW) ? static_cast<uint32_t>(jCropW) : fbW;
+    uint32_t vpH = (jCropH > 0 && static_cast<uint32_t>(jCropH) <= fbH) ? static_cast<uint32_t>(jCropH) : fbH;
 
     ANativeWindow* window = ANativeWindow_fromSurface(env, jSurface);
     if (!window) return 0;
 
     const uint8_t* srcBase = g_fb.ptr + pixelOffset;
-    uint64_t frameHash = hashFramebuffer(srcBase, width, height, bytesPerLine);
+    uint64_t frameHash = hashViewport(srcBase, vpW, vpH, bytesPerLine);
     if (frameHash == g_fb.lastHash &&
         window == g_fb.lastSurfaceId &&
-        width == g_fb.lastW &&
-        height == g_fb.lastH) {
+        vpW == g_fb.lastW &&
+        vpH == g_fb.lastH) {
         ANativeWindow_release(window);
-        return static_cast<jint>(((width & 0xFFFFu) << 16) | (height & 0xFFFFu));
+        return static_cast<jint>(((fbW & 0xFFFFu) << 16) | (fbH & 0xFFFFu));
     }
 
     ANativeWindow_setBuffersGeometry(
         window,
-        static_cast<int32_t>(width),
-        static_cast<int32_t>(height),
+        static_cast<int32_t>(vpW),
+        static_cast<int32_t>(vpH),
         WINDOW_FORMAT_RGBA_8888);
 
     ANativeWindow_Buffer buffer{};
     if (ANativeWindow_lock(window, &buffer, nullptr) == 0) {
         auto* dstBase = static_cast<uint32_t*>(buffer.bits);
-        uint32_t copyW = (static_cast<uint32_t>(buffer.width) < width) ? static_cast<uint32_t>(buffer.width) : width;
-        uint32_t copyH = (static_cast<uint32_t>(buffer.height) < height) ? static_cast<uint32_t>(buffer.height) : height;
+        uint32_t copyW = (static_cast<uint32_t>(buffer.width) < vpW) ? static_cast<uint32_t>(buffer.width) : vpW;
+        uint32_t copyH = (static_cast<uint32_t>(buffer.height) < vpH) ? static_cast<uint32_t>(buffer.height) : vpH;
 
         for (uint32_t y = 0; y < copyH; ++y) {
             const auto* srcRow = reinterpret_cast<const uint32_t*>(srcBase + static_cast<size_t>(y) * bytesPerLine);
@@ -220,12 +223,12 @@ Java_dev_linx_app_nativebridge_LinxSurfaceBridge_nativeBlitXwdToSurface(
         ANativeWindow_unlockAndPost(window);
         g_fb.lastHash = frameHash;
         g_fb.lastSurfaceId = window;
-        g_fb.lastW = width;
-        g_fb.lastH = height;
+        g_fb.lastW = vpW;
+        g_fb.lastH = vpH;
     }
 
     ANativeWindow_release(window);
-    return static_cast<jint>(((width & 0xFFFFu) << 16) | (height & 0xFFFFu));
+    return static_cast<jint>(((fbW & 0xFFFFu) << 16) | (fbH & 0xFFFFu));
 }
 
 extern "C" JNIEXPORT void JNICALL

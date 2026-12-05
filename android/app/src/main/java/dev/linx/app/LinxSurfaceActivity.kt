@@ -165,6 +165,8 @@ class LinxSurfaceActivity : ComponentActivity() {
                     fbPath = fbPath,
                     inputSockPath = inputSockPath,
                     windowsFile = windowsFile,
+                    profileW = currentProfileW,
+                    profileH = currentProfileH,
                     initialSensitivity = sensitivity,
                     initialNaturalScroll = naturalScroll,
                     onRestartX11App = {
@@ -236,6 +238,8 @@ private fun LinxSurfaceScreen(
     fbPath: String,
     inputSockPath: String,
     windowsFile: File,
+    profileW: Int,
+    profileH: Int,
     initialSensitivity: Float,
     initialNaturalScroll: Boolean,
     onRestartX11App: () -> Unit,
@@ -246,13 +250,14 @@ private fun LinxSurfaceScreen(
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
 
-    var isLandscape by rememberSaveable { mutableStateOf(true) }
-    LaunchedEffect(isLandscape) {
+    // Follow phone's current orientation naturally; 1-tap Rotate button toggles Portrait <-> Landscape instantly!
+    var orientationLock by rememberSaveable { mutableIntStateOf(0) } // 0=Auto, 1=Portrait, 2=Landscape
+    LaunchedEffect(orientationLock) {
         val act = context as? Activity ?: return@LaunchedEffect
-        act.requestedOrientation = if (isLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        act.requestedOrientation = when (orientationLock) {
+            1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
@@ -267,18 +272,44 @@ private fun LinxSurfaceScreen(
     var x11InputViewRef by remember { mutableStateOf<TerminalInputView?>(null) }
 
     var x11Active by remember { mutableStateOf(false) }
-    var fbWidth by remember { mutableIntStateOf(1600) }
-    var fbHeight by remember { mutableIntStateOf(720) }
-    var viewWidth by remember { mutableFloatStateOf(1600f) }
-    var viewHeight by remember { mutableFloatStateOf(720f) }
-    var texLeft by remember { mutableFloatStateOf(0f) }
-    var texTop by remember { mutableFloatStateOf(0f) }
-    var texWidth by remember { mutableFloatStateOf(1600f) }
-    var texHeight by remember { mutableFloatStateOf(720f) }
+    var canvasMaxW by remember { mutableIntStateOf(maxOf(profileW, profileH).coerceIn(1200, 2048)) }
+    var canvasMaxH by remember { mutableIntStateOf(maxOf(profileW, profileH).coerceIn(1200, 2048)) }
+    val shortTarget = remember(profileW, profileH) { minOf(profileW, profileH).coerceIn(480, 1080) }
+
+    var viewWidth by remember { mutableFloatStateOf(0f) }
+    var viewHeight by remember { mutableFloatStateOf(0f) }
+    val isLandscape = viewWidth >= viewHeight
+
+    // Live Auto-Responsive Viewport (Portrait: e.g. 720x1600, Landscape: e.g. 1600x720) — ZERO black bars!
+    val vpW: Int
+    val vpH: Int
+    if (viewWidth > 64f && viewHeight > 64f) {
+        val maxEdge = minOf(canvasMaxW, canvasMaxH).coerceAtLeast(1200)
+        if (viewWidth >= viewHeight) {
+            val ratio = (viewWidth / viewHeight).coerceIn(1.0f, maxEdge.toFloat() / shortTarget)
+            val h = ((shortTarget / 8) * 8).coerceIn(480, canvasMaxH)
+            val w = (((h * ratio).roundToInt() / 8) * 8).coerceIn(480, canvasMaxW)
+            vpW = w
+            vpH = h
+        } else {
+            val ratio = (viewHeight / viewWidth).coerceIn(1.0f, maxEdge.toFloat() / shortTarget)
+            val w = ((shortTarget / 8) * 8).coerceIn(480, canvasMaxW)
+            val h = (((w * ratio).roundToInt() / 8) * 8).coerceIn(480, canvasMaxH)
+            vpW = w
+            vpH = h
+        }
+    } else {
+        vpW = profileW.coerceAtMost(canvasMaxW)
+        vpH = profileH.coerceAtMost(canvasMaxH)
+    }
+    val vpWRef = remember { mutableIntStateOf(vpW) }
+    val vpHRef = remember { mutableIntStateOf(vpH) }
+    vpWRef.intValue = vpW
+    vpHRef.intValue = vpH
 
     var inputMode by rememberSaveable { mutableStateOf(InputMode.TRACKPAD) }
-    var cursorX by remember { mutableFloatStateOf(640f) }
-    var cursorY by remember { mutableFloatStateOf(360f) }
+    var cursorX by remember { mutableFloatStateOf(vpW / 2f) }
+    var cursorY by remember { mutableFloatStateOf(vpH / 2f) }
     var scrollOffsetX by remember { mutableFloatStateOf(0f) }
     var scrollOffsetY by remember { mutableFloatStateOf(0f) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -297,16 +328,22 @@ private fun LinxSurfaceScreen(
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     var waitSeconds by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(inputMode, x11Active, fbWidth, fbHeight, viewWidth, viewHeight) {
+    LaunchedEffect(inputMode, x11Active, vpW, vpH, viewWidth, viewHeight) {
         controller.mode = inputMode
         if (inputMode == InputMode.TRACKPAD && x11Active) {
-            // Track directly in X11 framebuffer coordinates so Portrait borders never create deadzones!
-            controller.updateSurfaceSize(fbWidth.toFloat(), fbHeight.toFloat())
-        } else {
+            controller.updateSurfaceSize(vpW.toFloat(), vpH.toFloat())
+        } else if (viewWidth > 0f && viewHeight > 0f) {
             controller.updateSurfaceSize(viewWidth, viewHeight)
         }
         cursorX = controller.cursorX
         cursorY = controller.cursorY
+    }
+
+    // Push live Portrait <-> Landscape viewport dimensions to linx-wm (< 0.1ms instant reflow!)
+    LaunchedEffect(vpW, vpH, x11Active, x11Windows.size) {
+        if (x11Active && vpW >= 320 && vpH >= 320) {
+            LinxSurfaceBridge.setViewport(inputSockPath, vpW, vpH)
+        }
     }
 
     LaunchedEffect(hudInteractionTick, showAppSwitcher, keyboardVisible, x11Active) {
@@ -329,21 +366,23 @@ private fun LinxSurfaceScreen(
         }
     }
 
-    // 60fps X11 Framebuffer Blit Loop (skips unchanged frames via fast 64-bit hash in C++)
+    // 60fps X11 Framebuffer Blit Loop (blits exact active Portrait/Landscape viewport sub-rect via ARM64 NEON)
     LaunchedEffect(renderSurfaceRef) {
         withContext(Dispatchers.Default) {
             var tick = 0
             while (isActive) {
                 val surf = renderSurfaceRef
                 if (surf != null && surf.isValid) {
-                    val packed = LinxSurfaceBridge.nativeBlitXwdToSurface(fbPath, surf)
+                    val curW = vpWRef.intValue
+                    val curH = vpHRef.intValue
+                    val packed = LinxSurfaceBridge.nativeBlitXwdToSurface(fbPath, surf, curW, curH)
                     if (packed != 0) {
-                        val w = (packed ushr 16) and 0xFFFF
-                        val h = packed and 0xFFFF
-                        if (!x11Active || w != fbWidth || h != fbHeight) {
+                        val cw = (packed ushr 16) and 0xFFFF
+                        val ch = packed and 0xFFFF
+                        if (!x11Active || cw != canvasMaxW || ch != canvasMaxH) {
                             x11Active = true
-                            fbWidth = w
-                            fbHeight = h
+                            canvasMaxW = cw
+                            canvasMaxH = ch
                         }
                     } else if (x11Active) {
                         x11Active = false
@@ -444,18 +483,18 @@ private fun LinxSurfaceScreen(
 
     fun mapToX11X(sx: Float): Int {
         if (inputMode == InputMode.TRACKPAD && x11Active) {
-            return sx.roundToInt().coerceIn(0, fbWidth - 1)
+            return sx.roundToInt().coerceIn(0, vpW - 1)
         }
-        val relX = (sx - texLeft) / texWidth.coerceAtLeast(1f)
-        return (relX * fbWidth).roundToInt().coerceIn(0, fbWidth - 1)
+        val relX = sx / viewWidth.coerceAtLeast(1f)
+        return (relX * vpW).roundToInt().coerceIn(0, vpW - 1)
     }
 
     fun mapToX11Y(sy: Float): Int {
         if (inputMode == InputMode.TRACKPAD && x11Active) {
-            return sy.roundToInt().coerceIn(0, fbHeight - 1)
+            return sy.roundToInt().coerceIn(0, vpH - 1)
         }
-        val relY = (sy - texTop) / texHeight.coerceAtLeast(1f)
-        return (relY * fbHeight).roundToInt().coerceIn(0, fbHeight - 1)
+        val relY = sy / viewHeight.coerceAtLeast(1f)
+        return (relY * vpH).roundToInt().coerceIn(0, vpH - 1)
     }
 
     fun toX11Button(btn: MouseButton): Int = when (btn) {
@@ -551,8 +590,7 @@ private fun LinxSurfaceScreen(
             modifier = Modifier.size(1.dp)
         )
 
-        // LAYER 1: Hardware GPU TextureView (renders X11 framebuffer inside Compose layer)
-        val fbAspect = (fbWidth.toFloat() / fbHeight.toFloat().coerceAtLeast(1f)).coerceIn(0.4f, 3.0f)
+        // LAYER 1: Full-Bleed Edge-to-Edge Hardware GPU TextureView (Auto Portrait 720x1600 <-> Landscape 1600x720!)
         AndroidView(
             factory = { ctx ->
                 TextureView(ctx).apply {
@@ -575,16 +613,7 @@ private fun LinxSurfaceScreen(
                     }
                 }
             },
-            modifier = Modifier
-                .align(Alignment.Center)
-                .aspectRatio(fbAspect, matchHeightConstraintsFirst = viewWidth > viewHeight)
-                .onGloballyPositioned { coords ->
-                    val pos = coords.positionInRoot()
-                    texLeft = pos.x
-                    texTop = pos.y
-                    texWidth = coords.size.width.toFloat().coerceAtLeast(1f)
-                    texHeight = coords.size.height.toFloat().coerceAtLeast(1f)
-                }
+            modifier = Modifier.fillMaxSize()
         )
 
         // LAYER 2: Isolated Trackpad & Direct-Touch Receiver (sits BELOW HUD controls!)
@@ -667,7 +696,7 @@ private fun LinxSurfaceScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = if (x11Active) "Display ${fbWidth}×${fbHeight} ready · Mapping window" else "Initializing X11 display",
+                        text = if (x11Active) "Display ${vpW}×${vpH} ready · Mapping window" else "Initializing X11 display",
                         color = LinxColors.TextSecondary,
                         fontSize = 11.5.sp
                     )
@@ -1009,7 +1038,7 @@ private fun LinxSurfaceScreen(
                             ) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 hudInteractionTick++
-                                isLandscape = !isLandscape
+                                orientationLock = if (isLandscape) 1 else 2
                             }
                             PillAction(
                                 icon = Icons.Rounded.Home,

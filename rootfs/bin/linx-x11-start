@@ -1,14 +1,20 @@
 #!/bin/bash
-# linx-x11-start — Launches embedded zero-desktop X11 + EWMH linx-wm
+# linx-x11-start — Launches embedded Dynamic-Viewport X11 (square virtual canvas for instant Portrait <-> Landscape!)
 set -euo pipefail
 
 W="${1:-1600}"
 H="${2:-720}"
-# Ensure even dimensions rounded to 8px for clean scanlines
 W=$(( (W / 8) * 8 ))
 H=$(( (H / 8) * 8 ))
-[ "$W" -lt 640 ] && W=640
+[ "$W" -lt 480 ] && W=480
 [ "$H" -lt 480 ] && H=480
+
+# Square virtual backing canvas = max(W, H) x max(W, H) so Portrait (720x1600) <-> Landscape (1600x720)
+# switches instantaneously in < 1ms without restarting Xvfb or Firefox!
+CANVAS="${W}"
+[ "${H}" -gt "${CANVAS}" ] && CANVAS="${H}"
+[ "${CANVAS}" -lt 1200 ] && CANVAS=1200
+[ "${CANVAS}" -gt 2048 ] && CANVAS=2048
 
 HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
 FB_DIR="${HOME_BASE}/tmp/fb"
@@ -17,12 +23,12 @@ RES_FILE="/tmp/linx_x11_res.txt"
 mkdir -p "${FB_DIR}" "${HOME_BASE}/tmp" /tmp/.X11-unix /var/lib/xkb
 chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 
-# Reuse live Xvfb + linx-wm if already running at the requested resolution
+# Reuse live Xvfb + linx-wm if backing canvas is already large enough
 if [ -f /tmp/linx_xvfb.pid ] && [ -f /tmp/linx_wm.pid ] && [ -f "${FB_DIR}/Xvfb_screen0" ] && [ -S "${SOCK_PATH}" ]; then
     XPID="$(cat /tmp/linx_xvfb.pid 2>/dev/null || true)"
     WPID="$(cat /tmp/linx_wm.pid 2>/dev/null || true)"
-    CUR_RES="$(cat "${RES_FILE}" 2>/dev/null || true)"
-    if [ -n "${XPID}" ] && [ -d "/proc/${XPID}" ] && [ -n "${WPID}" ] && [ -d "/proc/${WPID}" ] && [ "${CUR_RES}" = "${W}x${H}" ]; then
+    CUR_CANVAS="$(cat "${RES_FILE}" 2>/dev/null || true)"
+    if [ -n "${XPID}" ] && [ -d "/proc/${XPID}" ] && [ -n "${WPID}" ] && [ -d "/proc/${WPID}" ] && [ "${CUR_CANVAS}" = "${CANVAS}x${CANVAS}" ]; then
         exit 0
     fi
 fi
@@ -39,11 +45,10 @@ rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 "${FB_DIR}/Xvfb_screen0" "${SOCK_PATH}" "$
 
 unset LD_PRELOAD LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER
 
-# Start Xvfb with mmap-backed framebuffer directly readable by LinxSurfaceActivity JNI
-Xvfb :0 -screen 0 "${W}x${H}x24" -fbdir "${FB_DIR}" -ac -nolisten tcp -extension MIT-SHM >/tmp/linx_xvfb.log 2>&1 &
+Xvfb :0 -screen 0 "${CANVAS}x${CANVAS}x24" -fbdir "${FB_DIR}" -ac -nolisten tcp -extension MIT-SHM >/tmp/linx_xvfb.log 2>&1 &
 XVFB_PID=$!
 echo "${XVFB_PID}" > /tmp/linx_xvfb.pid
-echo "${W}x${H}" > "${RES_FILE}"
+echo "${CANVAS}x${CANVAS}" > "${RES_FILE}"
 
 for _ in $(seq 1 50); do
     if [ -f "${FB_DIR}/Xvfb_screen0" ] && [ -S /tmp/.X11-unix/X0 ]; then
@@ -56,7 +61,7 @@ export DISPLAY=":0"
 export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
 export TU_DEBUG="noconform"
 
-linx-wm >/tmp/linx_wm.log 2>&1 &
+linx-wm "${W}" "${H}" >/tmp/linx_wm.log 2>&1 &
 WM_PID=$!
 echo "${WM_PID}" > /tmp/linx_wm.pid
 
@@ -67,4 +72,4 @@ for _ in $(seq 1 30); do
     sleep 0.03
 done
 
-echo "[linx-x11-start] DISPLAY=:0 (${W}x${H}) Xvfb=${XVFB_PID} linx-wm=${WM_PID} fb=${FB_DIR}/Xvfb_screen0"
+echo "[linx-x11-start] DISPLAY=:0 canvas=${CANVAS}x${CANVAS} vp=${W}x${H} Xvfb=${XVFB_PID} linx-wm=${WM_PID}"

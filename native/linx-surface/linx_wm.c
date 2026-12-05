@@ -17,16 +17,15 @@
 #include <xcb/xtest.h>
 
 /**
- * linx-wm — EWMH-aware zero-chrome X11 Window Manager & real-time XTest Input Daemon.
+ * linx-wm — EWMH-aware Dynamic-Viewport X11 Window Manager & real-time XTest Input Daemon.
  *
- * Fixes & capabilities:
- * - Sets sleek dark-slate X11 root background (0x0F1724) so ready X11 is visually distinct from black.
- * - Advertises EWMH (_NET_SUPPORTED, _NET_WM_STATE_MAXIMIZED_HORZ/VERT) so GTK3/Firefox drops
- *   client-side shadow margins and fills 100% of the widescreen display cleanly.
- * - Strictly distinguishes normal top-level windows from unmapped GTK3 helper windows, menus,
- *   dropdowns, popups, tooltips, and dialogs (never maximizes helper/popup windows or steals focus).
- * - Adopts already-mapped windows on startup via xcb_query_tree().
- * - Streams 16-byte binary input datagrams on $LINX_HOME/tmp/linx_input.sock (< 0.1 ms latency).
+ * Dynamic Auto-Display Architecture (Portrait <-> Landscape in < 1ms, zero app restarts!):
+ * - Xvfb runs on a square virtual backing canvas (e.g. 1600x1600).
+ * - LinxSurfaceActivity sends LINX_IN_SET_VIEWPORT(w, h) whenever the phone rotates
+ *   (Landscape 1600x720 <-> Portrait 720x1600) or resizes.
+ * - linx-wm immediately resizes all normal top-level windows to (0, 0, g_vp_w, g_vp_h),
+ *   updates _NET_WORKAREA so GTK3 popups/menus stay inside the viewport, and clamps pointer
+ *   coordinates to the active viewport.
  */
 
 #define MAX_WINDOWS 64
@@ -38,7 +37,8 @@ enum {
     LINX_IN_CLICK        = 4,  // a=button
     LINX_IN_KEYSYM       = 5,  // a=X11 keysym, b=modifiers (bit0=Shift, bit1=Ctrl, bit2=Alt)
     LINX_IN_FOCUS_WINDOW = 6,  // a=window_id (0 = focus latest active window)
-    LINX_IN_CLOSE_WINDOW = 7   // a=window_id
+    LINX_IN_CLOSE_WINDOW = 7,  // a=window_id
+    LINX_IN_SET_VIEWPORT = 8   // a=vp_w, b=vp_h (live Portrait <-> Landscape resize!)
 };
 
 struct linx_input_packet {
@@ -59,6 +59,9 @@ static int g_window_count = 0;
 static xcb_window_t g_active_win = XCB_NONE;
 static xcb_window_t g_wm_check_win = XCB_NONE;
 
+static uint32_t g_vp_w = 1600;
+static uint32_t g_vp_h = 720;
+
 static xcb_connection_t* g_conn = NULL;
 static xcb_screen_t* g_screen = NULL;
 static xcb_key_symbols_t* g_keysyms = NULL;
@@ -72,6 +75,7 @@ static xcb_atom_t g_atom_net_supported = XCB_NONE;
 static xcb_atom_t g_atom_net_supporting_wm = XCB_NONE;
 static xcb_atom_t g_atom_net_active_window = XCB_NONE;
 static xcb_atom_t g_atom_net_client_list = XCB_NONE;
+static xcb_atom_t g_atom_net_workarea = XCB_NONE;
 static xcb_atom_t g_atom_net_wm_state = XCB_NONE;
 static xcb_atom_t g_atom_net_wm_state_max_h = XCB_NONE;
 static xcb_atom_t g_atom_net_wm_state_max_v = XCB_NONE;
@@ -138,7 +142,6 @@ static void fetch_window_title(xcb_window_t win, char* out, size_t out_sz) {
 }
 
 static int is_floating_or_popup_window(xcb_window_t win) {
-    // 1. WM_TRANSIENT_FOR -> dialog / transient child
     xcb_get_property_cookie_t tc = xcb_get_property(
         g_conn, 0, win, g_atom_wm_transient, XCB_ATOM_WINDOW, 0, 1);
     xcb_get_property_reply_t* tr = xcb_get_property_reply(g_conn, tc, NULL);
@@ -153,7 +156,6 @@ static int is_floating_or_popup_window(xcb_window_t win) {
         free(tr);
     }
 
-    // 2. _NET_WM_WINDOW_TYPE -> float dialogs, menus, popups, dropdowns, tooltips, combos, utilities
     if (g_atom_net_wm_wtype != XCB_NONE) {
         xcb_get_property_cookie_t wc = xcb_get_property(
             g_conn, 0, win, g_atom_net_wm_wtype, XCB_ATOM_ATOM, 0, 8);
@@ -193,6 +195,14 @@ static int is_registered_window(xcb_window_t win) {
     return 0;
 }
 
+static void update_workarea_prop(void) {
+    if (g_atom_net_workarea == XCB_NONE) return;
+    uint32_t area[4] = { 0, 0, g_vp_w, g_vp_h };
+    xcb_change_property(
+        g_conn, XCB_PROP_MODE_REPLACE, g_screen->root,
+        g_atom_net_workarea, XCB_ATOM_CARDINAL, 32, 4, area);
+}
+
 static void sync_ewmh_client_list(void) {
     xcb_window_t list[MAX_WINDOWS];
     for (int i = 0; i < g_window_count; ++i) {
@@ -224,7 +234,6 @@ static void write_windows_manifest(void) {
 }
 
 static void register_window(xcb_window_t win) {
-    // Subscribe to PropertyChange so live tab title changes update linx_windows.txt
     uint32_t mask[1] = { XCB_EVENT_MASK_PROPERTY_CHANGE };
     xcb_change_window_attributes(g_conn, win, XCB_CW_EVENT_MASK, mask);
 
@@ -243,25 +252,24 @@ static void register_window(xcb_window_t win) {
     }
 }
 
+static void apply_window_viewport(xcb_window_t win) {
+    xcb_atom_t states[2] = { g_atom_net_wm_state_max_h, g_atom_net_wm_state_max_v };
+    xcb_change_property(
+        g_conn, XCB_PROP_MODE_REPLACE, win,
+        g_atom_net_wm_state, XCB_ATOM_ATOM, 32, 2, states);
+
+    uint32_t vals[5] = { 0, 0, g_vp_w, g_vp_h, 0 };
+    xcb_configure_window(
+        g_conn, win,
+        XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
+        XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT |
+        XCB_CONFIG_WINDOW_BORDER_WIDTH,
+        vals);
+}
+
 static void focus_and_maximize(xcb_window_t win, int maximize) {
     if (maximize) {
-        xcb_atom_t states[2] = { g_atom_net_wm_state_max_h, g_atom_net_wm_state_max_v };
-        xcb_change_property(
-            g_conn, XCB_PROP_MODE_REPLACE, win,
-            g_atom_net_wm_state, XCB_ATOM_ATOM, 32, 2, states);
-
-        uint32_t vals[5] = {
-            0, 0,
-            g_screen->width_in_pixels,
-            g_screen->height_in_pixels,
-            0
-        };
-        xcb_configure_window(
-            g_conn, win,
-            XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
-            XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT |
-            XCB_CONFIG_WINDOW_BORDER_WIDTH,
-            vals);
+        apply_window_viewport(win);
     }
     uint32_t stack[1] = { XCB_STACK_MODE_ABOVE };
     xcb_configure_window(g_conn, win, XCB_CONFIG_WINDOW_STACK_MODE, stack);
@@ -269,6 +277,27 @@ static void focus_and_maximize(xcb_window_t win, int maximize) {
     if (maximize || is_registered_window(win)) {
         g_active_win = win;
         write_windows_manifest();
+    }
+    xcb_flush(g_conn);
+}
+
+static void set_live_viewport(int32_t req_w, int32_t req_h) {
+    if (req_w < 320 || req_h < 320) return;
+    uint32_t nw = (uint32_t)req_w;
+    uint32_t nh = (uint32_t)req_h;
+    if (nw > g_screen->width_in_pixels) nw = g_screen->width_in_pixels;
+    if (nh > g_screen->height_in_pixels) nh = g_screen->height_in_pixels;
+    if (nw == g_vp_w && nh == g_vp_h) return;
+
+    g_vp_w = nw;
+    g_vp_h = nh;
+    update_workarea_prop();
+    for (int i = 0; i < g_window_count; ++i) {
+        apply_window_viewport(g_windows[i].win);
+    }
+    if (g_active_win != XCB_NONE) {
+        uint32_t stack[1] = { XCB_STACK_MODE_ABOVE };
+        xcb_configure_window(g_conn, g_active_win, XCB_CONFIG_WINDOW_STACK_MODE, stack);
     }
     xcb_flush(g_conn);
 }
@@ -317,12 +346,11 @@ static void inject_keysym(uint32_t keysym, uint32_t mods) {
     int need_ctrl  = (mods & 2u) != 0;
     int need_alt   = (mods & 4u) != 0;
 
-    // When Ctrl is held with uppercase ASCII (e.g. 'L' from shortcut button), use lowercase keysym unless Shift requested
     if (need_ctrl && !need_shift && keysym >= 'A' && keysym <= 'Z') {
         keysym = keysym - 'A' + 'a';
     } else {
         if (keysym >= 'A' && keysym <= 'Z') need_shift = 1;
-        if (strchr("!@#$%^&*()_+{}|:\"<>?~", (int)keysym) != NULL && keysym < 0x80) need_shift = 1;
+        if (keysym < 0x80 && strchr("!@#$%^&*()_+{}|:\"<>?~", (int)keysym) != NULL) need_shift = 1;
     }
 
     xcb_keycode_t* codes = xcb_key_symbols_get_keycode(g_keysyms, (xcb_keysym_t)keysym);
@@ -358,12 +386,19 @@ static void inject_keysym(uint32_t keysym, uint32_t mods) {
 
 static void handle_input_packet(const struct linx_input_packet* pkt) {
     switch (pkt->type) {
-        case LINX_IN_MOVE:
+        case LINX_IN_MOVE: {
+            int32_t x = pkt->a;
+            int32_t y = pkt->b;
+            if (x < 0) x = 0;
+            if (y < 0) y = 0;
+            if ((uint32_t)x >= g_vp_w) x = (int32_t)(g_vp_w - 1);
+            if ((uint32_t)y >= g_vp_h) y = (int32_t)(g_vp_h - 1);
             xcb_test_fake_input(
                 g_conn, XCB_MOTION_NOTIFY, 0, XCB_CURRENT_TIME,
-                g_screen->root, (int16_t)pkt->a, (int16_t)pkt->b, 0);
+                g_screen->root, (int16_t)x, (int16_t)y, 0);
             xcb_flush(g_conn);
             break;
+        }
         case LINX_IN_BTN_DOWN:
             xcb_test_fake_input(g_conn, XCB_BUTTON_PRESS, (uint8_t)pkt->a, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
             xcb_flush(g_conn);
@@ -392,6 +427,9 @@ static void handle_input_packet(const struct linx_input_packet* pkt) {
                 send_close_window((xcb_window_t)pkt->a);
             }
             break;
+        case LINX_IN_SET_VIEWPORT:
+            set_live_viewport(pkt->a, pkt->b);
+            break;
     }
 }
 
@@ -413,8 +451,6 @@ static void handle_xcb_event(xcb_generic_event_t* ev) {
         }
         case XCB_CONFIGURE_REQUEST: {
             xcb_configure_request_event_t* e = (xcb_configure_request_event_t*)ev;
-            // ONLY force-maximize already-mapped normal application windows!
-            // Unmapped GTK3 helper/leader windows and floating menus/dialogs get their requested geometry.
             if (is_registered_window(e->window) && !is_floating_or_popup_window(e->window)) {
                 focus_and_maximize(e->window, 1);
             } else {
@@ -468,29 +504,30 @@ static void handle_xcb_event(xcb_generic_event_t* ev) {
 }
 
 static void init_ewmh(void) {
-    g_atom_wm_protocols          = intern_atom("WM_PROTOCOLS");
-    g_atom_wm_delete             = intern_atom("WM_DELETE_WINDOW");
-    g_atom_utf8_string           = intern_atom("UTF8_STRING");
-    g_atom_net_wm_name           = intern_atom("_NET_WM_NAME");
-    g_atom_net_supported         = intern_atom("_NET_SUPPORTED");
-    g_atom_net_supporting_wm     = intern_atom("_NET_SUPPORTING_WM_CHECK");
-    g_atom_net_active_window     = intern_atom("_NET_ACTIVE_WINDOW");
-    g_atom_net_client_list       = intern_atom("_NET_CLIENT_LIST");
-    g_atom_net_wm_state          = intern_atom("_NET_WM_STATE");
-    g_atom_net_wm_state_max_h    = intern_atom("_NET_WM_STATE_MAXIMIZED_HORZ");
-    g_atom_net_wm_state_max_v    = intern_atom("_NET_WM_STATE_MAXIMIZED_VERT");
+    g_atom_wm_protocols            = intern_atom("WM_PROTOCOLS");
+    g_atom_wm_delete               = intern_atom("WM_DELETE_WINDOW");
+    g_atom_utf8_string             = intern_atom("UTF8_STRING");
+    g_atom_net_wm_name             = intern_atom("_NET_WM_NAME");
+    g_atom_net_supported           = intern_atom("_NET_SUPPORTED");
+    g_atom_net_supporting_wm       = intern_atom("_NET_SUPPORTING_WM_CHECK");
+    g_atom_net_active_window       = intern_atom("_NET_ACTIVE_WINDOW");
+    g_atom_net_client_list         = intern_atom("_NET_CLIENT_LIST");
+    g_atom_net_workarea            = intern_atom("_NET_WORKAREA");
+    g_atom_net_wm_state            = intern_atom("_NET_WM_STATE");
+    g_atom_net_wm_state_max_h      = intern_atom("_NET_WM_STATE_MAXIMIZED_HORZ");
+    g_atom_net_wm_state_max_v      = intern_atom("_NET_WM_STATE_MAXIMIZED_VERT");
     g_atom_net_wm_state_fullscreen = intern_atom("_NET_WM_STATE_FULLSCREEN");
-    g_atom_net_wm_wtype          = intern_atom("_NET_WM_WINDOW_TYPE");
-    g_atom_net_wm_wtype_normal   = intern_atom("_NET_WM_WINDOW_TYPE_NORMAL");
-    g_atom_net_wm_wtype_dialog   = intern_atom("_NET_WM_WINDOW_TYPE_DIALOG");
-    g_atom_net_wm_wtype_menu     = intern_atom("_NET_WM_WINDOW_TYPE_MENU");
-    g_atom_net_wm_wtype_dropdown = intern_atom("_NET_WM_WINDOW_TYPE_DROPDOWN_MENU");
-    g_atom_net_wm_wtype_popup    = intern_atom("_NET_WM_WINDOW_TYPE_POPUP_MENU");
-    g_atom_net_wm_wtype_tooltip  = intern_atom("_NET_WM_WINDOW_TYPE_TOOLTIP");
-    g_atom_net_wm_wtype_combo    = intern_atom("_NET_WM_WINDOW_TYPE_COMBO");
-    g_atom_net_wm_wtype_utility  = intern_atom("_NET_WM_WINDOW_TYPE_UTILITY");
-    g_atom_net_wm_wtype_splash   = intern_atom("_NET_WM_WINDOW_TYPE_SPLASH");
-    g_atom_net_wm_wtype_notif    = intern_atom("_NET_WM_WINDOW_TYPE_NOTIFICATION");
+    g_atom_net_wm_wtype            = intern_atom("_NET_WM_WINDOW_TYPE");
+    g_atom_net_wm_wtype_normal     = intern_atom("_NET_WM_WINDOW_TYPE_NORMAL");
+    g_atom_net_wm_wtype_dialog     = intern_atom("_NET_WM_WINDOW_TYPE_DIALOG");
+    g_atom_net_wm_wtype_menu       = intern_atom("_NET_WM_WINDOW_TYPE_MENU");
+    g_atom_net_wm_wtype_dropdown   = intern_atom("_NET_WM_WINDOW_TYPE_DROPDOWN_MENU");
+    g_atom_net_wm_wtype_popup      = intern_atom("_NET_WM_WINDOW_TYPE_POPUP_MENU");
+    g_atom_net_wm_wtype_tooltip    = intern_atom("_NET_WM_WINDOW_TYPE_TOOLTIP");
+    g_atom_net_wm_wtype_combo      = intern_atom("_NET_WM_WINDOW_TYPE_COMBO");
+    g_atom_net_wm_wtype_utility    = intern_atom("_NET_WM_WINDOW_TYPE_UTILITY");
+    g_atom_net_wm_wtype_splash     = intern_atom("_NET_WM_WINDOW_TYPE_SPLASH");
+    g_atom_net_wm_wtype_notif      = intern_atom("_NET_WM_WINDOW_TYPE_NOTIFICATION");
 
     g_wm_check_win = xcb_generate_id(g_conn);
     xcb_create_window(
@@ -514,6 +551,7 @@ static void init_ewmh(void) {
         g_atom_net_supporting_wm,
         g_atom_net_active_window,
         g_atom_net_client_list,
+        g_atom_net_workarea,
         g_atom_net_wm_name,
         g_atom_net_wm_state,
         g_atom_net_wm_state_max_h,
@@ -527,6 +565,7 @@ static void init_ewmh(void) {
         g_conn, XCB_PROP_MODE_REPLACE, g_screen->root,
         g_atom_net_supported, XCB_ATOM_ATOM, 32,
         (uint32_t)(sizeof(supported) / sizeof(supported[0])), supported);
+    update_workarea_prop();
 }
 
 static void adopt_existing_windows(void) {
@@ -554,7 +593,7 @@ static void adopt_existing_windows(void) {
     free(tr);
 }
 
-int main(void) {
+int main(int argc, char** argv) {
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 
@@ -572,10 +611,18 @@ int main(void) {
     }
 
     g_screen = xcb_setup_roots_iterator(xcb_get_setup(g_conn)).data;
+    g_vp_w = g_screen->width_in_pixels;
+    g_vp_h = g_screen->height_in_pixels;
+    if (argc >= 3) {
+        int aw = atoi(argv[1]);
+        int ah = atoi(argv[2]);
+        if (aw >= 320 && (uint32_t)aw <= g_screen->width_in_pixels) g_vp_w = (uint32_t)aw;
+        if (ah >= 320 && (uint32_t)ah <= g_screen->height_in_pixels) g_vp_h = (uint32_t)ah;
+    }
+
     g_keysyms = xcb_key_symbols_alloc(g_conn);
     init_ewmh();
 
-    // Paint root background sleek dark slate (0x0D131F) + claim WM role
     uint32_t root_vals[2] = {
         0x0D131Fu,
         XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY
@@ -588,7 +635,6 @@ int main(void) {
     adopt_existing_windows();
     xcb_flush(g_conn);
 
-    // Open non-blocking Unix datagram socket for Trackpad & IME input
     unlink(sock_path);
     int in_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
     if (in_fd >= 0) {
@@ -604,8 +650,8 @@ int main(void) {
     }
 
     write_windows_manifest();
-    fprintf(stderr, "[linx-wm] Ready %ux%u | windows=%d | sock=%s\n",
-            g_screen->width_in_pixels, g_screen->height_in_pixels, g_window_count, sock_path);
+    fprintf(stderr, "[linx-wm] Ready canvas=%ux%u vp=%ux%u | windows=%d | sock=%s\n",
+            g_screen->width_in_pixels, g_screen->height_in_pixels, g_vp_w, g_vp_h, g_window_count, sock_path);
 
     int xcb_fd = xcb_get_file_descriptor(g_conn);
     while (g_running && !xcb_connection_has_error(g_conn)) {

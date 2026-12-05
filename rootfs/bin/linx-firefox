@@ -1,29 +1,32 @@
 #!/bin/bash
-# linx-firefox — Launches Firefox Desktop ARM64 with ARM64 NEON WebRender + EWMH widescreen UX
+# linx-firefox — Launches Firefox Desktop ARM64 with SWGL WebRender, Dynamic Viewport & ALSA->AAudio Sound
 set -euo pipefail
 
-ROOTFS="${LINX_ROOTFS:-/data/user/0/dev.linx.app/files/rootfs}"
+HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
+ROOTFS="${LINX_ROOTFS:-${HOME_BASE}/rootfs}"
 export DISPLAY="${DISPLAY:-:0}"
 export HOME="${ROOTFS}/home/linx"
 export TMPDIR="${ROOTFS}/tmp"
 export XDG_CONFIG_HOME="${HOME}/.config"
 export XDG_CACHE_HOME="${HOME}/.cache"
 export XDG_RUNTIME_DIR="${TMPDIR}/xdg-runtime"
+export LINX_AUDIO_SOCK="${LINX_AUDIO_SOCK:-${HOME_BASE}/tmp/linx_audio.sock}"
 mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" "${XDG_RUNTIME_DIR}" "${HOME}/Downloads"
 chmod 700 "${XDG_RUNTIME_DIR}"
 
-# Never export glibc LD_PRELOAD/LD_LIBRARY_PATH or broken Xvfb Zink GLX overrides into environment
-unset LD_PRELOAD LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER MOZ_WEBRENDER MOZ_DISABLE_CONTENT_SANDBOX
+# Clean env: never export glibc LD_PRELOAD/LD_LIBRARY_PATH or broken Xvfb Zink GLX overrides
+unset LD_PRELOAD LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER MOZ_WEBRENDER
 
-# Keep Vulkan ICD ready for WebGPU / Vulkan compute on Adreno 750 Turnip KGSL
+# Adreno 750 Vulkan Turnip KGSL
 export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
 export TU_DEBUG="noconform"
 export LIBGL_DRI3_DISABLE="1"
 
-# GTK3 + Firefox X11 zero-sandbox setup (disabled cleanly via security.sandbox.*.level=0 to avoid warning bar)
+# Android non-root blocks CLONE_NEWUSER; keep all MOZ_DISABLE_*_SANDBOX=1 so content processes NEVER crash!
 export GDK_BACKEND="x11"
 export GDK_RENDERING="image"
 export MOZ_GTK_TITLEBAR_DECORATION="client"
+export MOZ_DISABLE_CONTENT_SANDBOX="1"
 export MOZ_DISABLE_RDD_SANDBOX="1"
 export MOZ_DISABLE_GMP_SANDBOX="1"
 export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX="1"
@@ -45,7 +48,6 @@ if [ -z "${FIREFOX_BIN}" ]; then
 fi
 
 # Ensure X11 + linx-wm are running if invoked directly from Terminal
-HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
 if [ ! -f "${HOME_BASE}/tmp/fb/Xvfb_screen0" ] || [ ! -S /tmp/.X11-unix/X0 ]; then
     linx-x11-start 1600 720 >/dev/null 2>&1 || true
 fi
@@ -86,12 +88,9 @@ user_pref("gfx.x11-egl.force-disabled", true);
 user_pref("widget.dmabuf.enabled", false);
 user_pref("layers.acceleration.disabled", false);
 user_pref("media.ffmpeg.vaapi.enabled", false);
-user_pref("security.sandbox.content.level", 0);
-user_pref("security.sandbox.rdd.level", 0);
-user_pref("security.sandbox.socket.process.level", 0);
-user_pref("security.sandbox.utility.level", 0);
-user_pref("security.sandbox.gmp.level", 0);
-user_pref("security.sandbox.warn_unprivileged_namespaces", false);
+user_pref("media.cubeb.backend", "alsa");
+user_pref("media.cubeb.sandbox", false);
+user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 user_pref("browser.tabs.inTitlebar", 1);
 user_pref("layout.css.devPixelsPerPx", "1.1");
 user_pref("browser.shell.checkDefaultBrowser", false);
@@ -104,6 +103,17 @@ user_pref("widget.gtk.overlay-scrollbars.enabled", true);
 JSEOF
 }
 
+write_userchrome_clean() {
+    local prof_dir="$1"
+    mkdir -p "${prof_dir}/chrome"
+    cat > "${prof_dir}/chrome/userChrome.css" <<'CSSEOF'
+/* Hide non-actionable sandbox warning bar (Android SELinux already sandboxes the app) */
+notification-message[value="sandbox-disabled"] {
+    display: none !important;
+}
+CSSEOF
+}
+
 if [ -d "/usr/lib/firefox/defaults/pref" ]; then
     cat > "/usr/lib/firefox/defaults/pref/linx-prefs.js" <<'JSEOF'
 pref("gfx.webrender.all", true);
@@ -113,12 +123,9 @@ pref("gfx.x11-egl.force-disabled", true);
 pref("widget.dmabuf.enabled", false);
 pref("layers.acceleration.disabled", false);
 pref("media.ffmpeg.vaapi.enabled", false);
-pref("security.sandbox.content.level", 0);
-pref("security.sandbox.rdd.level", 0);
-pref("security.sandbox.socket.process.level", 0);
-pref("security.sandbox.utility.level", 0);
-pref("security.sandbox.gmp.level", 0);
-pref("security.sandbox.warn_unprivileged_namespaces", false);
+pref("media.cubeb.backend", "alsa");
+pref("media.cubeb.sandbox", false);
+pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 pref("browser.tabs.inTitlebar", 1);
 pref("layout.css.devPixelsPerPx", "1.1");
 pref("browser.shell.checkDefaultBrowser", false);
@@ -129,10 +136,12 @@ pref("toolkit.telemetry.enabled", false);
 JSEOF
 fi
 
-# Also apply user.js into any existing Firefox profiles so cached prefs from earlier runs are upgraded
-if [ -d "/home/linx/.mozilla/firefox" ]; then
-    for prof in /home/linx/.mozilla/firefox/*.default*; do
-        [ -d "${prof}" ] && write_linx_prefs "${prof}/user.js"
+if [ -d "${HOME}/.mozilla/firefox" ]; then
+    for prof in "${HOME}/.mozilla/firefox"/*.default*; do
+        if [ -d "${prof}" ]; then
+            write_linx_prefs "${prof}/user.js"
+            write_userchrome_clean "${prof}"
+        fi
     done
 fi
 
@@ -145,7 +154,7 @@ fi
 CUR_UID="$(id -u 2>/dev/null || echo 1000)"
 CUR_GID="$(id -g 2>/dev/null || echo 1000)"
 if ! grep -q ":${CUR_UID}:" /etc/passwd 2>/dev/null; then
-    echo "linx:x:${CUR_UID}:${CUR_GID}:Linx User:/home/linx:/bin/bash" >> /etc/passwd 2>/dev/null || true
+    echo "linx:x:${CUR_UID}:${CUR_GID}:Linx User:${HOME}:/bin/bash" >> /etc/passwd 2>/dev/null || true
 fi
 if [ -d /usr/share/glib-2.0/schemas ] && [ ! -s /usr/share/glib-2.0/schemas/gschemas.compiled ]; then
     glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true

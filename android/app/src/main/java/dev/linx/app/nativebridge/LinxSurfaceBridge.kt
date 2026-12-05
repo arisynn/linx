@@ -10,13 +10,14 @@ object LinxSurfaceBridge {
     const val IN_KEYSYM = 5
     const val IN_FOCUS_WINDOW = 6
     const val IN_CLOSE_WINDOW = 7
+    const val IN_SET_VIEWPORT = 8
 
     init {
         System.loadLibrary("linx_engine")
     }
 
     @JvmStatic
-    external fun nativeBlitXwdToSurface(fbPath: String, surface: Surface): Int
+    external fun nativeBlitXwdToSurface(fbPath: String, surface: Surface, cropW: Int, cropH: Int): Int
 
     @JvmStatic
     external fun nativeReleaseFb()
@@ -50,5 +51,9 @@ object LinxSurfaceBridge {
 
     fun closeWindow(sockPath: String, windowId: Int) {
         nativeSendInputPacket(sockPath, IN_CLOSE_WINDOW, windowId, 0, 0)
+    }
+
+    fun setViewport(sockPath: String, width: Int, height: Int) {
+        nativeSendInputPacket(sockPath, IN_SET_VIEWPORT, width, height, 0)
     }
 }
