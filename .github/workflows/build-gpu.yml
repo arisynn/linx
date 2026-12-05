@@ -66,6 +66,7 @@ jobs:
       - name: Strip headers/docs and pack linx-gpu-x11-adreno.tar.gz
         run: |
           set -euo pipefail
+          chmod -R u+rX build/gpu-staging
           rm -rf build/gpu-staging/usr/include \
                  build/gpu-staging/usr/share/doc \
                  build/gpu-staging/usr/share/man \
