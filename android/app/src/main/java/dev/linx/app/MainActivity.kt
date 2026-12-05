@@ -292,7 +292,8 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     val cmd = if (!extraUrl.isNullOrBlank() && app.id == "firefox") {
-                        "${app.execCommand} --new-tab '$extraUrl'"
+                        val safeUrl = extraUrl.replace("'", "'\\''")
+                        "${app.execCommand} --new-tab '$safeUrl'"
                     } else {
                         app.execCommand
                     }
@@ -387,7 +388,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             )
                         }
-                        delay(450L)
+                        delay(220L)
                     }
                 }
 
@@ -495,7 +496,13 @@ class MainActivity : ComponentActivity() {
                                     LinxSessionManager.startOrRestartShell(applicationContext, linxEnv)
                                 },
                                 onCopyAll = { LinxSessionManager.copyAllText() },
-                                onExtractUrls = { LinxSessionManager.extractUrls() }
+                                onExtractUrls = { LinxSessionManager.extractUrls() },
+                                onOpenUrl = { url ->
+                                    val ff = apps.firstOrNull { it.id == "firefox" && it.isInstalled }
+                                    if (ff != null) {
+                                        launchSurface(ff, extraUrl = url)
+                                    }
+                                }
                             )
                             2 -> FilesScreen(
                                 rootfsDir = linxEnv.rootfsDir,

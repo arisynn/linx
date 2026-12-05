@@ -112,7 +112,8 @@ fun TerminalScreen(
     onClear: () -> Unit,
     onRestart: () -> Unit,
     onCopyAll: () -> String,
-    onExtractUrls: () -> List<String>
+    onExtractUrls: () -> List<String>,
+    onOpenUrl: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -981,7 +982,12 @@ fun TerminalScreen(
                                     .clickable {
                                         clipboard.setText(AnnotatedString(url))
                                         showUrlsDialog = false
-                                        toastBanner = "URL copied"
+                                        if (onOpenUrl != null) {
+                                            toastBanner = "Opening in Linx Firefox..."
+                                            onOpenUrl(url)
+                                        } else {
+                                            toastBanner = "URL copied"
+                                        }
                                     }
                             ) {
                                 Text(

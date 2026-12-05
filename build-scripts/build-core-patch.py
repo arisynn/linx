@@ -278,10 +278,11 @@ def main() -> int:
                 shutil.copy2(script, dst)
                 os.chmod(dst, 0o755)
 
-        xdg = patch_root / "usr/bin/xdg-open"
-        if xdg.exists() or xdg.is_symlink():
-            xdg.unlink()
-        xdg.symlink_to("linx-open")
+        for browser_link in ("xdg-open", "x-www-browser", "sensible-browser"):
+            lnk = patch_root / "usr/bin" / browser_link
+            if lnk.exists() or lnk.is_symlink():
+                lnk.unlink()
+            lnk.symlink_to("linx-open")
 
         subprocess.run(
             ["tar", "--format=ustar", "-czf", str(out_tar), "-C", str(patch_root), "."],

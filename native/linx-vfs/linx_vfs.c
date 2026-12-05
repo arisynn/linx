@@ -1167,9 +1167,21 @@ static const char* maybe_shortcut_host_bouncer(const char* path, const char* roo
     return path;
 }
 
+static const char* linx_resolve_self_exe(const char* pathname) {
+    if (pathname &&
+        (strcmp(pathname, "/proc/self/exe") == 0 || strcmp(pathname, "/proc/thread-self/exe") == 0)) {
+        const char* self_exe = getenv("LINX_SELF_EXE");
+        if (self_exe && self_exe[0]) {
+            return self_exe;
+        }
+    }
+    return pathname;
+}
+
 int execve(const char* pathname, char* const argv[], char* const envp[]) {
     RESOLVE_NEXT(int, execve, (const char*, char* const[], char* const[]));
 
+    pathname = linx_resolve_self_exe(pathname);
     char resolved_buf[PATH_MAX];
     const char* resolved = linx_translate_path(pathname, resolved_buf, sizeof(resolved_buf));
     char sym_buf[PATH_MAX];
@@ -1512,6 +1524,7 @@ int posix_spawn(pid_t* pid, const char* path,
                 const posix_spawn_file_actions_t* file_actions,
                 const posix_spawnattr_t* attrp,
                 char* const argv[], char* const envp[]) {
+    path = linx_resolve_self_exe(path);
     char buf[PATH_MAX];
     const char* resolved = linx_translate_path(path, buf, sizeof(buf));
     return linx_spawn_common(pid, resolved, file_actions, attrp, argv, envp);
@@ -1620,6 +1633,29 @@ int fcntl64(int fd, int cmd, ...) {
     return rc;
 }
 
+// AArch64 syscall numbers blocked by Android 14-16 seccomp (return ENOSYS so GLib/WebKitGTK fall back cleanly)
+#ifndef __NR_userfaultfd
+#define __NR_userfaultfd 282
+#endif
+#ifndef __NR_pkey_alloc
+#define __NR_pkey_alloc 289
+#endif
+#ifndef __NR_pidfd_open
+#define __NR_pidfd_open 434
+#endif
+#ifndef __NR_clone3
+#define __NR_clone3 435
+#endif
+#ifndef __NR_close_range
+#define __NR_close_range 436
+#endif
+#ifndef __NR_openat2
+#define __NR_openat2 437
+#endif
+#ifndef __NR_faccessat2
+#define __NR_faccessat2 439
+#endif
+
 long syscall(long number, ...) {
     RESOLVE_NEXT(long, syscall, (long, ...));
     va_list ap;
@@ -1637,5 +1673,17 @@ long syscall(long number, ...) {
         if (fd >= 0) return (long)fd;
     }
 #endif
+    if (number == __NR_faccessat2) {
+        return (long)faccessat((int)a1, (const char*)a2, (int)a3, (int)a4);
+    }
+    if (number == __NR_close_range ||
+        number == __NR_pidfd_open ||
+        number == __NR_clone3 ||
+        number == __NR_openat2 ||
+        number == __NR_userfaultfd ||
+        number == __NR_pkey_alloc) {
+        errno = ENOSYS;
+        return -1;
+    }
     return real_syscall(number, a1, a2, a3, a4, a5, a6);
 }

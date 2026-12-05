@@ -1,16 +1,30 @@
 #!/bin/bash
-# linx-open — Seamless inter-app URL handoff (drop-in xdg-open)
+# linx-open — Seamless OAuth & URL handoff to Linx built-in Firefox (drop-in xdg-open / $BROWSER)
 set -euo pipefail
 
 TARGET="${1:-}"
 [ -n "${TARGET}" ] || exit 1
 
-HOME_BASE="${LINX_HOME:-/data/data/dev.linx.app/files}"
+HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
 HANDOFF_FILE="${HOME_BASE}/tmp/linx_handoff_url.txt"
 mkdir -p "${HOME_BASE}/tmp"
-printf '%s\n' "${TARGET}" > "${HANDOFF_FILE}"
 
-if [ -x "/usr/bin/linx-firefox" ] && [ -n "${DISPLAY:-}" ]; then
-    nohup /usr/bin/linx-firefox --new-tab "${TARGET}" >/tmp/linx_firefox.log 2>&1 &
-    exit 0
-fi
+# Atomic write so MainActivity / LinxSurfaceActivity consumes the full URL cleanly
+TMP_F="${HANDOFF_FILE}.$$"
+printf '%s\n' "${TARGET}" > "${TMP_F}"
+mv -f "${TMP_F}" "${HANDOFF_FILE}"
+
+# Fallback: if no foreground Linx Activity consumed the handoff within 0.6s, launch Firefox directly
+(
+    sleep 0.6
+    if [ -f "${HANDOFF_FILE}" ]; then
+        CUR="$(cat "${HANDOFF_FILE}" 2>/dev/null || true)"
+        if [ "${CUR}" = "${TARGET}" ]; then
+            rm -f "${HANDOFF_FILE}"
+            if [ -x "/usr/bin/linx-firefox" ]; then
+                DISPLAY="${DISPLAY:-:0}" nohup /usr/bin/linx-firefox --new-tab "${TARGET}" >/tmp/linx_firefox.log 2>&1 &
+            fi
+        fi
+    fi
+) >/dev/null 2>&1 &
+exit 0

@@ -156,6 +156,7 @@ class LinxSurfaceActivity : ComponentActivity() {
     private var currentExecCmd: String = ""
     private var currentProfileW: Int = 1600
     private var currentProfileH: Int = 720
+    private val foregroundLaunchTick = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -185,9 +186,11 @@ class LinxSurfaceActivity : ComponentActivity() {
                     env = env,
                     activeAppName = appName,
                     isExpectingWindow = currentExecCmd.isNotBlank() && !currentExecCmd.startsWith("builtin:"),
+                    foregroundLaunchTick = foregroundLaunchTick.intValue,
                     fbPath = fbPath,
                     inputSockPath = inputSockPath,
                     windowsFile = windowsFile,
+                    handoffFile = File(env.tmpDir, "linx_handoff_url.txt"),
                     profileW = currentProfileW,
                     profileH = currentProfileH,
                     initialSensitivity = sensitivity,
@@ -224,6 +227,9 @@ class LinxSurfaceActivity : ComponentActivity() {
             currentProfileH = newH
             val env = LinxEnvironment(applicationContext)
             startOrEnsureX11App(env, currentExecCmd, forceRestartX11 = false)
+            if (newCmd.isNotBlank() && !newCmd.startsWith("builtin:")) {
+                foregroundLaunchTick.intValue++
+            }
         }
     }
 
@@ -270,9 +276,11 @@ private fun LinxSurfaceScreen(
     env: LinxEnvironment,
     activeAppName: String,
     isExpectingWindow: Boolean,
+    foregroundLaunchTick: Int,
     fbPath: String,
     inputSockPath: String,
     windowsFile: File,
+    handoffFile: File,
     profileW: Int,
     profileH: Int,
     initialSensitivity: Float,
@@ -348,7 +356,9 @@ private fun LinxSurfaceScreen(
     vpWRef.intValue = vpW
     vpHRef.intValue = vpH
 
-    var inputMode by rememberSaveable { mutableStateOf(InputMode.TRACKPAD) }
+    // Always pure native Laptop Trackpad mode on Linx Desktop (never touchscreen jump!)
+    val inputMode = InputMode.TRACKPAD
+    var trackpadSens by remember { mutableFloatStateOf(initialSensitivity) }
     var cursorX by remember { mutableFloatStateOf(vpW / 2f) }
     var cursorY by remember { mutableFloatStateOf(vpH / 2f) }
     var isDragging by remember { mutableStateOf(false) }
@@ -395,15 +405,41 @@ private fun LinxSurfaceScreen(
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     var waitSeconds by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(inputMode, x11Active, vpW, vpH, viewWidth, viewHeight) {
-        controller.mode = inputMode
-        if (inputMode == InputMode.TRACKPAD && x11Active) {
+    LaunchedEffect(trackpadSens, x11Active, vpW, vpH, viewWidth, viewHeight) {
+        controller.mode = InputMode.TRACKPAD
+        controller.sensitivity = trackpadSens
+        if (x11Active) {
             controller.updateSurfaceSize(vpW.toFloat(), vpH.toFloat())
         } else if (viewWidth > 0f && viewHeight > 0f) {
             controller.updateSurfaceSize(viewWidth, viewHeight)
         }
         cursorX = controller.cursorX
         cursorY = controller.cursorY
+    }
+
+    LaunchedEffect(foregroundLaunchTick) {
+        if (foregroundLaunchTick > 0) {
+            showDesktopHome = false
+            whiskerOpen = false
+        }
+    }
+
+    // Watch OAuth / xdg-open URL handoff live while inside Desktop (e.g. agy login in Split Terminal!)
+    LaunchedEffect(handoffFile.absolutePath) {
+        while (isActive) {
+            if (handoffFile.exists()) {
+                val url = runCatching { handoffFile.readText().trim() }.getOrDefault("")
+                handoffFile.delete()
+                if (url.isNotEmpty() && env.isFirefoxInstalled()) {
+                    val safeUrl = url.replace("'", "'\\''")
+                    showDesktopHome = false
+                    whiskerOpen = false
+                    launchingAppLabel = "Firefox"
+                    onLaunchLinuxCmd("/usr/bin/linx-firefox --new-tab '$safeUrl'")
+                }
+            }
+            delay(220L)
+        }
     }
 
     // Push live Portrait/Landscape & Keyboard-shrunk viewport dimensions to linx-wm
@@ -1075,13 +1111,18 @@ private fun LinxSurfaceScreen(
                                     if (keyboardVisible) x11InputViewRef?.showKeyboard() else x11InputViewRef?.hideKeyboard()
                                 }
                                 SidekickDrawerAction(
-                                    icon = if (inputMode == InputMode.TRACKPAD) Icons.Rounded.Mouse else Icons.Rounded.TouchApp,
-                                    label = if (inputMode == InputMode.TRACKPAD) "Trackpad" else "Direct Touch",
-                                    highlighted = inputMode == InputMode.TRACKPAD
+                                    icon = Icons.Rounded.Mouse,
+                                    label = "Trackpad ${String.format("%.1fx", trackpadSens)}",
+                                    highlighted = true
                                 ) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     hudInteractionTick++
-                                    inputMode = if (inputMode == InputMode.TRACKPAD) InputMode.DIRECT_TOUCH else InputMode.TRACKPAD
+                                    trackpadSens = when {
+                                        trackpadSens < 1.2f -> 1.4f
+                                        trackpadSens < 1.7f -> 1.9f
+                                        trackpadSens < 2.2f -> 2.4f
+                                        else -> 1.0f
+                                    }
                                 }
                                 SidekickDrawerAction(
                                     icon = Icons.Rounded.Splitscreen,
@@ -1236,7 +1277,14 @@ private fun LinxSurfaceScreen(
                             LinxSessionManager.startOrRestartShell(context.applicationContext, env)
                         },
                         onCopyAll = { LinxSessionManager.copyAllText() },
-                        onExtractUrls = { LinxSessionManager.extractUrls() }
+                        onExtractUrls = { LinxSessionManager.extractUrls() },
+                        onOpenUrl = { url ->
+                            if (env.isFirefoxInstalled()) {
+                                val safeUrl = url.replace("'", "'\\''")
+                                showDesktopHome = false
+                                onLaunchLinuxCmd("/usr/bin/linx-firefox --new-tab '$safeUrl'")
+                            }
+                        }
                     )
                 }
             }
@@ -1259,7 +1307,14 @@ private fun LinxSurfaceScreen(
                             LinxSessionManager.startOrRestartShell(context.applicationContext, env)
                         },
                         onCopyAll = { LinxSessionManager.copyAllText() },
-                        onExtractUrls = { LinxSessionManager.extractUrls() }
+                        onExtractUrls = { LinxSessionManager.extractUrls() },
+                        onOpenUrl = { url ->
+                            if (env.isFirefoxInstalled()) {
+                                val safeUrl = url.replace("'", "'\\''")
+                                showDesktopHome = false
+                                onLaunchLinuxCmd("/usr/bin/linx-firefox --new-tab '$safeUrl'")
+                            }
+                        }
                     )
                 }
             }

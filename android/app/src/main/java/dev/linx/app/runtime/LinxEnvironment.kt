@@ -211,11 +211,19 @@ class LinxEnvironment(private val appContext: Context) {
             export LINX_MIC_SOCK="${'$'}{FILES_DIR}/tmp/linx_mic.sock"
             export ALSA_CONFIG_PATH="/usr/share/alsa/alsa.conf"
             export ALSA_PLUGIN_DIR="/usr/lib/alsa-lib"
+            export BROWSER="${'$'}{BIN_DIR}/linx-open"
             export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS="1"
+            export WEBKIT_FORCE_SANDBOX="0"
             export WEBKIT_DISABLE_DMABUF_RENDERER="1"
             export WEBKIT_DISABLE_COMPOSITING_MODE="1"
             export GIGACAGE_ENABLED="0"
             export Malloc="1"
+            export JSC_useJIT="0"
+            export JSC_useDFGJIT="0"
+            export JSC_useFTLJIT="0"
+            export JavaScriptCoreUseJIT="0"
+            export GDK_BACKEND="x11"
+            export QT_QPA_PLATFORM="xcb"
             export DISPLAY="${'$'}{DISPLAY:-:0}"
             export LANG="C.UTF-8"
             export PATH="${'$'}{ROOTFS}/home/linx/.local/bin:/home/linx/.local/bin:/usr/local/bin:/usr/bin:/bin:${'$'}{BIN_DIR}:/system/bin:/system/xbin"
@@ -257,6 +265,10 @@ class LinxEnvironment(private val appContext: Context) {
         createRelativeBouncerLink("bash")
         createRelativeBouncerLink("sh")
         createRelativeBouncerLink("rish")
+        createRelativeBouncerLink("linx-open")
+        createRelativeBouncerLink("xdg-open")
+        createRelativeBouncerLink("x-www-browser")
+        createRelativeBouncerLink("sensible-browser")
     }
 
     private fun createRelativeBouncerLink(name: String) {
@@ -576,11 +588,19 @@ class LinxEnvironment(private val appContext: Context) {
             "LINX_MIC_SOCK=${File(tmpDir, "linx_mic.sock").absolutePath}",
             "ALSA_CONFIG_PATH=/usr/share/alsa/alsa.conf",
             "ALSA_PLUGIN_DIR=/usr/lib/alsa-lib",
+            "BROWSER=${File(privateBinDir, "linx-open").absolutePath}",
             "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1",
+            "WEBKIT_FORCE_SANDBOX=0",
             "WEBKIT_DISABLE_DMABUF_RENDERER=1",
             "WEBKIT_DISABLE_COMPOSITING_MODE=1",
             "GIGACAGE_ENABLED=0",
             "Malloc=1",
+            "JSC_useJIT=0",
+            "JSC_useDFGJIT=0",
+            "JSC_useFTLJIT=0",
+            "JavaScriptCoreUseJIT=0",
+            "GDK_BACKEND=x11",
+            "QT_QPA_PLATFORM=xcb",
             "RISH_APPLICATION_ID=dev.linx.app",
             "DISPLAY=:0",
             "PATH=$path",
