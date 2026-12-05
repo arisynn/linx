@@ -222,7 +222,7 @@ case "${cmd}" in
         [ -d "${DB_DIR}/core" ] || update_db
         for p in "$@"; do
             if [ "${p}" = "firefox" ]; then
-                for dep_extra in systemd-libs dbus gtk3 ttf-dejavu alsa-lib firefox; do
+                for dep_extra in systemd-libs dbus gtk3 librsvg ttf-dejavu alsa-lib firefox; do
                     install_one "${dep_extra}"
                 done
             else

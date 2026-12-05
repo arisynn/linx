@@ -646,6 +646,30 @@ int statfs64(const char* path, struct statfs64* buf_out) {
     return rc;
 }
 
+int fstatfs(int fd, struct statfs* buf_out) {
+    RESOLVE_NEXT(int, fstatfs, (int, struct statfs*));
+    int rc = real_fstatfs(fd, buf_out);
+    if (rc == 0 && buf_out) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 0) {
+            buf_out->f_type = 0x01021994;  // TMPFS_MAGIC for unlinked emulated memfds
+        }
+    }
+    return rc;
+}
+
+int fstatfs64(int fd, struct statfs64* buf_out) {
+    RESOLVE_NEXT(int, fstatfs64, (int, struct statfs64*));
+    int rc = real_fstatfs64(fd, buf_out);
+    if (rc == 0 && buf_out) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 0) {
+            buf_out->f_type = 0x01021994;  // TMPFS_MAGIC for unlinked emulated memfds
+        }
+    }
+    return rc;
+}
+
 int statvfs(const char* path, struct statvfs* buf_out) {
     RESOLVE_NEXT(int, statvfs, (const char*, struct statvfs*));
     char buf[PATH_MAX];
@@ -1510,6 +1534,16 @@ int memfd_create(const char* name, unsigned int flags) {
     return real_memfd_create(name, flags);
 }
 
+static int linx_emulated_seals_for_fd(int fd) {
+    RESOLVE_NEXT(int, fcntl, (int, int, ...));
+    int fl = real_fcntl ? real_fcntl(fd, F_GETFL, 0) : -1;
+    // F_SEAL_SEAL(1) | F_SEAL_SHRINK(2) | F_SEAL_GROW(4) | F_SEAL_WRITE(8)
+    if (fl >= 0 && (fl & O_ACCMODE) == O_RDONLY) {
+        return 0x000F;
+    }
+    return 0x0002;  // F_SEAL_SHRINK so Firefox IsSafeToMap() accepts shared memory handles
+}
+
 int fcntl(int fd, int cmd, ...) {
     RESOLVE_NEXT(int, fcntl, (int, int, ...));
     va_list ap;
@@ -1517,8 +1551,9 @@ int fcntl(int fd, int cmd, ...) {
     unsigned long arg = va_arg(ap, unsigned long);
     va_end(ap);
     int rc = real_fcntl(fd, cmd, arg);
-    if (rc < 0 && (cmd == F_ADD_SEALS || cmd == F_GET_SEALS) && (errno == EINVAL || errno == EPERM)) {
-        return 0;
+    if (rc < 0 && (errno == EINVAL || errno == EPERM)) {
+        if (cmd == F_ADD_SEALS) return 0;
+        if (cmd == F_GET_SEALS) return linx_emulated_seals_for_fd(fd);
     }
     return rc;
 }
@@ -1530,8 +1565,9 @@ int fcntl64(int fd, int cmd, ...) {
     unsigned long arg = va_arg(ap, unsigned long);
     va_end(ap);
     int rc = real_fcntl64(fd, cmd, arg);
-    if (rc < 0 && (cmd == F_ADD_SEALS || cmd == F_GET_SEALS) && (errno == EINVAL || errno == EPERM)) {
-        return 0;
+    if (rc < 0 && (errno == EINVAL || errno == EPERM)) {
+        if (cmd == F_ADD_SEALS) return 0;
+        if (cmd == F_GET_SEALS) return linx_emulated_seals_for_fd(fd);
     }
     return rc;
 }
