@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
@@ -53,6 +54,7 @@ import dev.linx.app.runtime.PerformanceProfile
 import dev.linx.app.runtime.RunningLinxApp
 import dev.linx.app.runtime.RuntimeInstaller
 import dev.linx.app.ui.DiagnosticsScreen
+import dev.linx.app.ui.FilesScreen
 import dev.linx.app.ui.HomeScreen
 import dev.linx.app.ui.TerminalScreen
 import dev.linx.app.ui.theme.LinxColors
@@ -367,7 +369,8 @@ class MainActivity : ComponentActivity() {
                                         ?: apps.firstOrNull { it.id == "display" }
                                     if (disp != null) launchSurface(disp)
                                 }
-                                "open_settings" -> selectedTab = 2
+                                "open_settings" -> selectedTab = 3
+                                "open_files" -> selectedTab = 2
                                 "open_shizuku" -> openShizukuApp()
                             }
                         }
@@ -421,6 +424,13 @@ class MainActivity : ComponentActivity() {
                             NavigationBarItem(
                                 selected = selectedTab == 2,
                                 onClick = { selectedTab = 2 },
+                                icon = { Icon(Icons.Rounded.Folder, contentDescription = "Files") },
+                                label = { Text("Files", fontSize = 11.sp) },
+                                colors = navColors
+                            )
+                            NavigationBarItem(
+                                selected = selectedTab == 3,
+                                onClick = { selectedTab = 3 },
                                 icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
                                 label = { Text("Settings", fontSize = 11.sp) },
                                 colors = navColors
@@ -448,7 +458,7 @@ class MainActivity : ComponentActivity() {
                                             selectedTab = 1
                                             LinxSessionManager.writeInput("pkg install firefox\r")
                                         }
-                                        app.id == "firefox" && !rootfsInstalled -> selectedTab = 2
+                                        app.id == "firefox" && !rootfsInstalled -> selectedTab = 3
                                         else -> launchSurface(app)
                                     }
                                 },
@@ -469,7 +479,7 @@ class MainActivity : ComponentActivity() {
                                     runningApps.removeAll { it.id == running.id }
                                 },
                                 onQuickSetupStorage = { requestStorageAccess() },
-                                onOpenSettings = { selectedTab = 2 }
+                                onOpenSettings = { selectedTab = 3 }
                             )
                             1 -> TerminalScreen(
                                 snapshot = terminalSnap,
@@ -487,7 +497,18 @@ class MainActivity : ComponentActivity() {
                                 onCopyAll = { LinxSessionManager.copyAllText() },
                                 onExtractUrls = { LinxSessionManager.extractUrls() }
                             )
-                            2 -> DiagnosticsScreen(
+                            2 -> FilesScreen(
+                                rootfsDir = linxEnv.rootfsDir,
+                                homeDir = File(linxEnv.rootfsDir, "home/linx").apply { mkdirs() },
+                                storageGranted = storageGranted,
+                                onRequestStorage = { requestStorageAccess() },
+                                onOpenInTerminal = { targetDir ->
+                                    selectedTab = 1
+                                    val escaped = targetDir.replace("'", "'\\''")
+                                    LinxSessionManager.writeInput("cd '$escaped' && ls -la\r")
+                                }
+                            )
+                            3 -> DiagnosticsScreen(
                                 probe = probeReport,
                                 profile = profile,
                                 resolvedResolution = "${resolvedW}×${resolvedH}",
@@ -555,13 +576,14 @@ class MainActivity : ComponentActivity() {
     private fun handleIntentTab(intent: Intent?) {
         if (intent == null) return
         val tabExtra = intent.getIntExtra(EXTRA_OPEN_TAB, -1)
-        if (tabExtra in 0..2) {
+        if (tabExtra in 0..3) {
             selectedTabState.intValue = tabExtra
             return
         }
         when (intent.data?.host) {
             "terminal" -> selectedTabState.intValue = 1
-            "settings", "diagnostics" -> selectedTabState.intValue = 2
+            "files" -> selectedTabState.intValue = 2
+            "settings", "diagnostics" -> selectedTabState.intValue = 3
             "home", "apps" -> selectedTabState.intValue = 0
         }
     }

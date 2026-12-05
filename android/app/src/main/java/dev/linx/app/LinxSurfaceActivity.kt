@@ -3,6 +3,7 @@ package dev.linx.app
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.os.Bundle
 import android.view.MotionEvent
@@ -14,16 +15,19 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -34,6 +38,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Home
@@ -49,6 +55,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
@@ -75,12 +82,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -228,17 +238,27 @@ class LinxSurfaceActivity : ComponentActivity() {
         LinxSurfaceBridge.focusWindow(sock, 0)
     }
 
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        enableImmersiveFullscreen()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         LinxSurfaceBridge.nativeReleaseFb()
     }
 
     private fun enableImmersiveFullscreen() {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (isInMultiWindowMode) {
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
     }
 }
 
@@ -259,17 +279,25 @@ private fun LinxSurfaceScreen(
     onOpenTerminal: () -> Unit
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
+    val inMultiWindow = (context as? Activity)?.isInMultiWindowMode == true
+    val physLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    // Follow phone's current orientation naturally; 1-tap Rotate button toggles Portrait <-> Landscape instantly!
+    // Follow phone's current orientation naturally; never lock orientation in Split Screen / Multi-Window!
     var orientationLock by rememberSaveable { mutableIntStateOf(0) } // 0=Auto, 1=Portrait, 2=Landscape
-    LaunchedEffect(orientationLock) {
+    LaunchedEffect(orientationLock, inMultiWindow) {
         val act = context as? Activity ?: return@LaunchedEffect
-        act.requestedOrientation = when (orientationLock) {
-            1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        act.requestedOrientation = if (inMultiWindow) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            when (orientationLock) {
+                1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
         }
     }
 
@@ -290,23 +318,33 @@ private fun LinxSurfaceScreen(
 
     var viewWidth by remember { mutableFloatStateOf(0f) }
     var viewHeight by remember { mutableFloatStateOf(0f) }
-    val isLandscape = viewWidth >= viewHeight
+    val isLandscape = physLandscape
 
-    // Live Auto-Responsive Viewport (Portrait: e.g. 720x1600, Landscape: e.g. 1600x720) — ZERO black bars!
+    // Live Keyboard-Aware & Multi-Window Auto-Responsive Viewport:
+    // Width stays locked to physical orientation/window so text size NEVER jumps; height shrinks smoothly above Android IME or Split Screen!
     val vpW: Int
     val vpH: Int
     if (viewWidth > 64f && viewHeight > 64f) {
         val maxEdge = minOf(canvasMaxW, canvasMaxH).coerceAtLeast(1200)
-        if (viewWidth >= viewHeight) {
-            val ratio = (viewWidth / viewHeight).coerceIn(1.0f, maxEdge.toFloat() / shortTarget)
-            val h = ((shortTarget / 8) * 8).coerceIn(480, canvasMaxH)
-            val w = (((h * ratio).roundToInt() / 8) * 8).coerceIn(480, canvasMaxW)
+        if (inMultiWindow) {
+            val baseW = if (viewWidth > viewHeight * 1.35f) {
+                minOf(1200, canvasMaxW)
+            } else {
+                shortTarget.coerceIn(480, canvasMaxW)
+            }
+            val w = (baseW / 8) * 8
+            val h = (((w * (viewHeight / viewWidth)).roundToInt() / 8) * 8).coerceIn(320, canvasMaxH)
+            vpW = w
+            vpH = h
+        } else if (physLandscape) {
+            val baseW = minOf(maxOf(profileW, profileH), canvasMaxW).coerceIn(720, maxEdge)
+            val w = (baseW / 8) * 8
+            val h = (((w * (viewHeight / viewWidth)).roundToInt() / 8) * 8).coerceIn(320, canvasMaxH)
             vpW = w
             vpH = h
         } else {
-            val ratio = (viewHeight / viewWidth).coerceIn(1.0f, maxEdge.toFloat() / shortTarget)
             val w = ((shortTarget / 8) * 8).coerceIn(480, canvasMaxW)
-            val h = (((w * ratio).roundToInt() / 8) * 8).coerceIn(480, canvasMaxH)
+            val h = (((w * (viewHeight / viewWidth)).roundToInt() / 8) * 8).coerceIn(320, canvasMaxH)
             vpW = w
             vpH = h
         }
@@ -333,7 +371,21 @@ private fun LinxSurfaceScreen(
     var keyboardVisible by remember { mutableStateOf(false) }
     var ctrlArmed by remember { mutableStateOf(false) }
     var altArmed by remember { mutableStateOf(false) }
-    var pillCollapsed by rememberSaveable { mutableStateOf(false) }
+    var sidekickOpen by remember { mutableStateOf(false) }
+    var sidekickYFraction by rememberSaveable { mutableFloatStateOf(0.54f) }
+
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeActuallyOpen = imeBottomPx > 0
+    var seenImeOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(imeActuallyOpen) {
+        if (imeActuallyOpen) {
+            seenImeOpen = true
+            keyboardVisible = true
+        } else if (seenImeOpen) {
+            seenImeOpen = false
+            keyboardVisible = false
+        }
+    }
 
     var x11Windows by remember { mutableStateOf<List<X11WindowInfo>>(emptyList()) }
     var hudActive by remember { mutableStateOf(true) }
@@ -351,16 +403,17 @@ private fun LinxSurfaceScreen(
         cursorY = controller.cursorY
     }
 
-    // Push live Portrait <-> Landscape viewport dimensions to linx-wm (< 0.1ms instant reflow!)
+    // Push live Portrait/Landscape & Keyboard-shrunk viewport dimensions to linx-wm (debounced smoothly during IME slide)
     LaunchedEffect(vpW, vpH, x11Active, x11Windows.size) {
         if (x11Active && vpW >= 320 && vpH >= 320) {
+            delay(45L)
             LinxSurfaceBridge.setViewport(inputSockPath, vpW, vpH)
         }
     }
 
-    LaunchedEffect(hudInteractionTick, showAppSwitcher, keyboardVisible, x11Active) {
+    LaunchedEffect(hudInteractionTick, showAppSwitcher, keyboardVisible, sidekickOpen, x11Active) {
         hudActive = true
-        if (x11Active && !showAppSwitcher && !keyboardVisible) {
+        if (x11Active && !showAppSwitcher && !keyboardVisible && !sidekickOpen) {
             delay(3600L)
             hudActive = false
         }
@@ -584,23 +637,29 @@ private fun LinxSurfaceScreen(
         }
     }
 
-    // Root container — NO pointerInteropFilter here so child HUD buttons receive clicks natively!
-    Box(
+    // Root keyboard-aware Column: Display shrinks smoothly ABOVE Android Keyboard + Shortcut Strip so Telegram/Firefox input bars are NEVER hidden!
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF070A10))
-            .onSizeChanged { sz ->
-                viewWidth = sz.width.toFloat()
-                viewHeight = sz.height.toFloat()
-            }
+            .imePadding()
     ) {
-        // Hidden 1dp native Android IME receiver (IME_FLAG_NO_FULLSCREEN — zero white box in Landscape!)
-        AndroidView(
-            factory = { ctx ->
-                TerminalInputView(ctx).also { x11InputViewRef = it }
-            },
-            modifier = Modifier.size(1.dp)
-        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .onSizeChanged { sz ->
+                    viewWidth = sz.width.toFloat()
+                    viewHeight = sz.height.toFloat()
+                }
+        ) {
+            // Hidden 1dp native Android IME receiver (IME_FLAG_NO_FULLSCREEN — zero white box in Landscape!)
+            AndroidView(
+                factory = { ctx ->
+                    TerminalInputView(ctx).also { x11InputViewRef = it }
+                },
+                modifier = Modifier.size(1.dp)
+            )
 
         // LAYER 1: Full-Bleed Edge-to-Edge Hardware GPU TextureView (Auto Portrait 720x1600 <-> Landscape 1600x720!)
         AndroidView(
@@ -633,6 +692,9 @@ private fun LinxSurfaceScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInteropFilter { motion ->
+                    if (motion.actionMasked == MotionEvent.ACTION_DOWN && sidekickOpen) {
+                        sidekickOpen = false
+                    }
                     val activePoints = extractTouchPoints(motion)
                     val outputs = when (motion.actionMasked) {
                         MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
@@ -914,171 +976,287 @@ private fun LinxSurfaceScreen(
             }
         }
 
-        // LAYER 6: Bottom HUD Dock (Desktop Shortcut Strip when Keyboard Open + Collapsible Floating Pill)
-        Column(
-            modifier = Modifier
-                .align(if (pillCollapsed && !keyboardVisible) Alignment.BottomEnd else Alignment.BottomCenter)
-                .imePadding()
-                .padding(
-                    bottom = 12.dp,
-                    start = 12.dp,
-                    end = 12.dp
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (keyboardVisible) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = LinxColors.Surface.copy(alpha = 0.96f),
-                    border = BorderStroke(0.8.dp, LinxColors.Border),
-                    modifier = Modifier.padding(bottom = 8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ShortcutKeyChip("ESC") { sendX11Key(0xFF1B) }
-                        ShortcutKeyChip("TAB") { sendX11Key(0xFF09) }
-                        ShortcutKeyChip("CTRL", active = ctrlArmed) { ctrlArmed = !ctrlArmed }
-                        ShortcutKeyChip("ALT", active = altArmed) { altArmed = !altArmed }
-                        ShortcutKeyChip("◀") { sendX11Key(0xFF51) }
-                        ShortcutKeyChip("▲") { sendX11Key(0xFF52) }
-                        ShortcutKeyChip("▼") { sendX11Key(0xFF54) }
-                        ShortcutKeyChip("▶") { sendX11Key(0xFF53) }
-                        ShortcutKeyChip("URL") { LinxSurfaceBridge.sendKeySym(inputSockPath, 'l'.code, 2) }
-                        ShortcutKeyChip("+Tab") { LinxSurfaceBridge.sendKeySym(inputSockPath, 't'.code, 2) }
-                        ShortcutKeyChip("Close") { LinxSurfaceBridge.sendKeySym(inputSockPath, 'w'.code, 2) }
-                        ShortcutKeyChip("Reload") { LinxSurfaceBridge.sendKeySym(inputSockPath, 'r'.code, 2) }
-                        ShortcutKeyChip("Paste") {
-                            val clip = clipboard.getText()?.text.orEmpty()
-                            for (ch in clip) {
-                                if (ch == '\n' || ch == '\r') sendX11Key(0xFF0D)
-                                else if (ch.code in 0x20..0x7E) sendX11Key(ch.code)
-                            }
-                        }
-                        Surface(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                keyboardVisible = false
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            color = LinxColors.Cyan.copy(alpha = 0.18f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardHide,
-                                contentDescription = "Hide Keyboard",
-                                tint = LinxColors.Cyan,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp).size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
+            // LAYER 6: Floating Right-Edge Sidekick Handle (1-tap Keyboard + Draggable Vertically + Quick Drawer)
+            val handleAlpha = if (hudActive || sidekickOpen || keyboardVisible || showAppSwitcher) 0.94f else 0.48f
+            val sidekickYOffsetPx = ((viewHeight - with(density) { 120.dp.toPx() }).coerceAtLeast(16f) * sidekickYFraction)
+                .roundToInt()
+                .coerceAtLeast(16)
 
-            if (pillCollapsed && !keyboardVisible) {
-                Surface(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        pillCollapsed = false
-                        hudInteractionTick++
-                    },
-                    shape = CircleShape,
-                    color = LinxColors.Surface.copy(alpha = 0.78f),
-                    border = BorderStroke(0.8.dp, LinxColors.Border)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = "Expand Controls",
-                        tint = LinxColors.Cyan,
-                        modifier = Modifier.padding(10.dp).size(20.dp)
-                    )
-                }
-            } else {
-                val pillAlpha = if (hudActive || keyboardVisible || showAppSwitcher) 0.94f else 0.40f
+            if (sidekickOpen) {
                 CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = LinxColors.Surface.copy(alpha = pillAlpha),
-                        border = BorderStroke(0.8.dp, LinxColors.Border.copy(alpha = pillAlpha))
+                        shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp),
+                        color = LinxColors.Surface.copy(alpha = 0.96f),
+                        border = BorderStroke(0.9.dp, LinxColors.Cyan.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(164.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            PillAction(
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "LINX",
+                                    color = LinxColors.Cyan,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.2.sp
+                                )
+                                Surface(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        sidekickOpen = false
+                                    },
+                                    shape = CircleShape,
+                                    color = LinxColors.SurfaceElevated
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = "Collapse Sidekick",
+                                        tint = LinxColors.TextSecondary,
+                                        modifier = Modifier.padding(4.dp).size(16.dp)
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 2.dp))
+                            SidekickDrawerAction(
+                                icon = if (keyboardVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
+                                label = if (keyboardVisible) "Hide Keyboard" else "Keyboard",
+                                highlighted = keyboardVisible
+                            ) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                hudInteractionTick++
+                                showAppSwitcher = false
+                                sidekickOpen = false
+                                keyboardVisible = !keyboardVisible
+                                if (keyboardVisible) x11InputViewRef?.showKeyboard() else x11InputViewRef?.hideKeyboard()
+                            }
+                            SidekickDrawerAction(
                                 icon = if (inputMode == InputMode.TRACKPAD) Icons.Rounded.Mouse else Icons.Rounded.TouchApp,
-                                label = if (inputMode == InputMode.TRACKPAD) "Trackpad" else "Touch",
+                                label = if (inputMode == InputMode.TRACKPAD) "Trackpad" else "Direct Touch",
                                 highlighted = inputMode == InputMode.TRACKPAD
                             ) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 hudInteractionTick++
                                 inputMode = if (inputMode == InputMode.TRACKPAD) InputMode.DIRECT_TOUCH else InputMode.TRACKPAD
                             }
-                            PillAction(
-                                icon = Icons.Rounded.Keyboard,
-                                label = "Keys",
-                                highlighted = keyboardVisible
-                            ) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                hudInteractionTick++
-                                showAppSwitcher = false
-                                keyboardVisible = !keyboardVisible
-                                if (keyboardVisible) x11InputViewRef?.showKeyboard() else x11InputViewRef?.hideKeyboard()
-                            }
-                            PillAction(
+                            SidekickDrawerAction(
                                 icon = Icons.Rounded.Apps,
-                                label = "Apps",
+                                label = if (x11Windows.isNotEmpty()) "Apps (${x11Windows.size})" else "Apps",
                                 highlighted = showAppSwitcher
                             ) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 hudInteractionTick++
+                                sidekickOpen = false
                                 if (keyboardVisible) {
                                     keyboardVisible = false
                                     x11InputViewRef?.hideKeyboard()
                                 }
                                 showAppSwitcher = !showAppSwitcher
                             }
-                            PillAction(
+                            SidekickDrawerAction(
                                 icon = Icons.Rounded.ScreenRotation,
-                                label = if (isLandscape) "Portrait" else "Wide"
+                                label = if (isLandscape) "Portrait" else "Landscape"
                             ) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 hudInteractionTick++
+                                sidekickOpen = false
                                 orientationLock = if (isLandscape) 1 else 2
                             }
-                            PillAction(
+                            SidekickDrawerAction(
+                                icon = Icons.Rounded.Terminal,
+                                label = "Terminal"
+                            ) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                sidekickOpen = false
+                                onOpenTerminal()
+                            }
+                            SidekickDrawerAction(
                                 icon = Icons.Rounded.Home,
                                 label = "Home"
                             ) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                sidekickOpen = false
                                 onGoHome()
                             }
+                        }
+                    }
+                }
+            } else {
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
+                        color = LinxColors.Surface.copy(alpha = handleAlpha),
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (keyboardVisible) LinxColors.Cyan.copy(alpha = 0.85f) else LinxColors.Border.copy(alpha = handleAlpha)
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset { IntOffset(0, sidekickYOffsetPx) }
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    val usableH = (viewHeight - 120f).coerceAtLeast(200f)
+                                    sidekickYFraction = (sidekickYFraction + dragAmount / usableH).coerceIn(0.08f, 0.88f)
+                                    hudInteractionTick++
+                                }
+                            }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(start = 5.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            // Subtle vertical drag indicator pill
+                            Box(
+                                modifier = Modifier
+                                    .width(16.dp)
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                                    .background(LinxColors.TextSecondary.copy(alpha = 0.45f))
+                            )
+                            // 1-Tap Keyboard Toggle (instant thumb access!)
                             Surface(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    hudInteractionTick++
                                     showAppSwitcher = false
-                                    pillCollapsed = true
+                                    keyboardVisible = !keyboardVisible
+                                    if (keyboardVisible) x11InputViewRef?.showKeyboard() else x11InputViewRef?.hideKeyboard()
                                 },
-                                shape = CircleShape,
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (keyboardVisible) LinxColors.Cyan.copy(alpha = 0.24f) else Color.Transparent
+                            ) {
+                                Icon(
+                                    imageVector = if (keyboardVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
+                                    contentDescription = "Toggle Keyboard",
+                                    tint = if (keyboardVisible) LinxColors.Cyan else LinxColors.TextPrimary,
+                                    modifier = Modifier.padding(6.dp).size(19.dp)
+                                )
+                            }
+                            HorizontalDivider(
+                                color = LinxColors.Border.copy(alpha = 0.55f),
+                                modifier = Modifier.width(18.dp)
+                            )
+                            // 1-Tap Expand Sidekick Quick Drawer
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    hudInteractionTick++
+                                    sidekickOpen = true
+                                },
+                                shape = RoundedCornerShape(10.dp),
                                 color = Color.Transparent
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.ExpandMore,
-                                    contentDescription = "Minimize Bar",
-                                    tint = LinxColors.TextSecondary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp).size(16.dp)
+                                    imageVector = Icons.Rounded.ChevronLeft,
+                                    contentDescription = "Open Sidekick Controls",
+                                    tint = LinxColors.Cyan,
+                                    modifier = Modifier.padding(5.dp).size(18.dp)
                                 )
                             }
                         }
                     }
                 }
             }
+        }
+
+        // LAYER 7: Dedicated Desktop Shortcut Strip (Sits cleanly BETWEEN Display and Android Keyboard — covers ZERO app pixels!)
+        if (keyboardVisible || imeActuallyOpen) {
+            Surface(
+                color = LinxColors.Surface,
+                border = BorderStroke(0.6.dp, LinxColors.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ShortcutKeyChip("ESC") { sendX11Key(0xFF1B) }
+                    ShortcutKeyChip("TAB") { sendX11Key(0xFF09) }
+                    ShortcutKeyChip("CTRL", active = ctrlArmed) { ctrlArmed = !ctrlArmed }
+                    ShortcutKeyChip("ALT", active = altArmed) { altArmed = !altArmed }
+                    ShortcutKeyChip("◀") { sendX11Key(0xFF51) }
+                    ShortcutKeyChip("▲") { sendX11Key(0xFF52) }
+                    ShortcutKeyChip("▼") { sendX11Key(0xFF54) }
+                    ShortcutKeyChip("▶") { sendX11Key(0xFF53) }
+                    ShortcutKeyChip("URL") { LinxSurfaceBridge.sendKeySym(inputSockPath, 'l'.code, 2) }
+                    ShortcutKeyChip("+Tab") { LinxSurfaceBridge.sendKeySym(inputSockPath, 't'.code, 2) }
+                    ShortcutKeyChip("Close") { LinxSurfaceBridge.sendKeySym(inputSockPath, 'w'.code, 2) }
+                    ShortcutKeyChip("Reload") { LinxSurfaceBridge.sendKeySym(inputSockPath, 'r'.code, 2) }
+                    ShortcutKeyChip("Paste") {
+                        val clip = clipboard.getText()?.text.orEmpty()
+                        for (ch in clip) {
+                            if (ch == '\n' || ch == '\r') sendX11Key(0xFF0D)
+                            else if (ch.code in 0x20..0x7E) sendX11Key(ch.code)
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            keyboardVisible = false
+                            x11InputViewRef?.hideKeyboard()
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = LinxColors.Cyan.copy(alpha = 0.18f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardHide,
+                            contentDescription = "Hide Keyboard",
+                            tint = LinxColors.Cyan,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp).size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidekickDrawerAction(
+    icon: ImageVector,
+    label: String,
+    highlighted: Boolean = false,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (highlighted) LinxColors.Cyan.copy(alpha = 0.18f) else Color.Transparent,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (highlighted) LinxColors.Cyan else LinxColors.TextPrimary,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = label,
+                color = if (highlighted) LinxColors.Cyan else LinxColors.TextPrimary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
