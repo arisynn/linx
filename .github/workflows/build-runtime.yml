@@ -47,6 +47,7 @@ jobs:
             -I native/linx-vfs \
             native/linx-vfs/linx_path.c \
             native/linx-vfs/linx_vfs.c \
+            native/linx-vfs/linx_dns.c \
             -ldl -o build/vfs-aarch64/liblinx_vfs.so
 
           aarch64-linux-gnu-gcc -shared -fPIC -O2 -Wall -Wextra -Wno-unused-parameter \
