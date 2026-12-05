@@ -43,6 +43,16 @@ const char* linx_translate_path(const char* path, char* buf, size_t buf_size) {
         return path;
     }
 
+    // Android has no /dev/shm; map /dev/shm* into $LINX_ROOTFS/tmp* for POSIX shm_open() & Firefox IPC
+    if (has_prefix_segment(path, "/dev/shm")) {
+        const char* suffix = path + 8;  // "" or "/..."
+        int w = snprintf(buf, buf_size, "%s/tmp%s", rootfs, suffix);
+        if (w > 0 && (size_t)w < buf_size) {
+            return buf;
+        }
+        return path;
+    }
+
     // Kernel, hardware GPU, Android system, and app-data paths always pass through directly!
     static const char* const PASSTHROUGH[] = {
         "/dev",

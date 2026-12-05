@@ -153,7 +153,6 @@ configure_firefox_if_installed() {
         cat > "${ROOTFS}/usr/lib/firefox/defaults/pref/linx-prefs.js" <<'JSEOF'
 pref("gfx.webrender.all", true);
 pref("gfx.webrender.compositor", false);
-pref("layers.acceleration.force-enabled", true);
 pref("media.ffmpeg.vaapi.enabled", false);
 pref("browser.tabs.inTitlebar", 0);
 pref("browser.shell.checkDefaultBrowser", false);

@@ -16,6 +16,8 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <ucontext.h>
@@ -23,14 +25,15 @@
 
 static void linx_crash_handler(int sig, siginfo_t* info, void* uctx) {
     ucontext_t* uc = (ucontext_t*)uctx;
-    unsigned long pc = 0;
-    unsigned long lr = 0;
-    unsigned long sp = 0;
+    unsigned long pc = 0, lr = 0, sp = 0, x0 = 0, x1 = 0, x2 = 0;
 #if defined(__aarch64__)
     if (uc) {
         pc = (unsigned long)uc->uc_mcontext.pc;
         lr = (unsigned long)uc->uc_mcontext.regs[30];
         sp = (unsigned long)uc->uc_mcontext.sp;
+        x0 = (unsigned long)uc->uc_mcontext.regs[0];
+        x1 = (unsigned long)uc->uc_mcontext.regs[1];
+        x2 = (unsigned long)uc->uc_mcontext.regs[2];
     }
 #endif
     Dl_info dli;
@@ -42,12 +45,12 @@ static void linx_crash_handler(int sig, siginfo_t* info, void* uctx) {
     char msg[1024];
     int n = snprintf(
         msg, sizeof(msg),
-        "\n[linx-crash] sig=%d code=%d addr=%p pc=0x%lx (%s:%s+0x%lx) lr=0x%lx (%s:%s) sp=0x%lx\n",
+        "\n[linx-crash] sig=%d code=%d addr=%p pc=0x%lx (%s:%s+0x%lx) lr=0x%lx (%s:%s) x0=0x%lx x1=0x%lx x2=0x%lx sp=0x%lx\n",
         sig, info ? info->si_code : 0, info ? info->si_addr : NULL,
         pc, dli.dli_fname ? dli.dli_fname : "?", dli.dli_sname ? dli.dli_sname : "?",
         dli.dli_fbase ? (pc - (unsigned long)dli.dli_fbase) : 0UL,
         lr, dli_lr.dli_fname ? dli_lr.dli_fname : "?", dli_lr.dli_sname ? dli_lr.dli_sname : "?",
-        sp);
+        x0, x1, x2, sp);
     if (n > 0) {
         ssize_t ignored = write(2, msg, (size_t)n);
         (void)ignored;
@@ -495,6 +498,30 @@ int euidaccess(const char* pathname, int mode) {
     RESOLVE_NEXT(int, euidaccess, (const char*, int));
     char buf[PATH_MAX];
     return real_euidaccess(linx_translate_path(pathname, buf, sizeof(buf)), mode);
+}
+
+int statfs(const char* path, struct statfs* buf_out) {
+    RESOLVE_NEXT(int, statfs, (const char*, struct statfs*));
+    char buf[PATH_MAX];
+    return real_statfs(linx_translate_path(path, buf, sizeof(buf)), buf_out);
+}
+
+int statfs64(const char* path, struct statfs64* buf_out) {
+    RESOLVE_NEXT(int, statfs64, (const char*, struct statfs64*));
+    char buf[PATH_MAX];
+    return real_statfs64(linx_translate_path(path, buf, sizeof(buf)), buf_out);
+}
+
+int statvfs(const char* path, struct statvfs* buf_out) {
+    RESOLVE_NEXT(int, statvfs, (const char*, struct statvfs*));
+    char buf[PATH_MAX];
+    return real_statvfs(linx_translate_path(path, buf, sizeof(buf)), buf_out);
+}
+
+int statvfs64(const char* path, struct statvfs64* buf_out) {
+    RESOLVE_NEXT(int, statvfs64, (const char*, struct statvfs64*));
+    char buf[PATH_MAX];
+    return real_statvfs64(linx_translate_path(path, buf, sizeof(buf)), buf_out);
 }
 
 // --- dlopen() redirection (Vulkan ICDs, Mesa DRI/Zink, GTK3 modules, Firefox libxul) ---

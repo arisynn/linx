@@ -11,11 +11,11 @@ export LD_LIBRARY_PATH="${LINX_ROOTFS}/usr/lib/firefox:${LINX_ROOTFS}/usr/lib:${
 mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" "${XDG_RUNTIME_DIR}"
 chmod 700 "${XDG_RUNTIME_DIR}"
 
-# Direct Adreno 750 Hardware GPU (Turnip KGSL + Zink) — never fallback to SwiftShader
+# Direct Adreno 750 Hardware GPU (Turnip KGSL + Zink) — disable DRI3 probe spam on Xvfb
 export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
-export MESA_LOADER_DRIVER_OVERRIDE="zink"
-export GALLIUM_DRIVER="zink"
-export LIBGL_ALWAYS_SOFTWARE="0"
+export LIBGL_DRI3_DISABLE="1"
+export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
+export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
 export TU_DEBUG="noconform"
 
 # Android non-root blocks CLONE_NEWUSER; app remains isolated inside Android SELinux sandbox
@@ -29,6 +29,18 @@ export MOZ_ENABLE_WAYLAND="0"
 export MOZ_X11_EGL="${MOZ_X11_EGL:-0}"
 export MOZ_WEBRENDER="${MOZ_WEBRENDER:-1}"
 export NO_AT_BRIDGE="1"
+
+# Ensure safe WebRender prefs (avoid MOZ_CRASH when Xvfb lacks DRI3)
+if [ -d "/usr/lib/firefox/defaults/pref" ]; then
+    cat > "/usr/lib/firefox/defaults/pref/linx-prefs.js" <<'JSEOF'
+pref("gfx.webrender.all", true);
+pref("gfx.webrender.compositor", false);
+pref("media.ffmpeg.vaapi.enabled", false);
+pref("browser.tabs.inTitlebar", 0);
+pref("browser.shell.checkDefaultBrowser", false);
+pref("toolkit.telemetry.enabled", false);
+JSEOF
+fi
 
 # Start session D-Bus if installed and not running
 if command -v dbus-daemon >/dev/null 2>&1 && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then

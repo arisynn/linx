@@ -22,6 +22,10 @@ int main(void) {
                   "/data/data/dev.linx.app/files/rootfs/lib/ld-linux-aarch64.so.1") == 0);
     assert(strcmp(linx_translate_path("/tmp/.X11-unix/X0", buf, sizeof(buf)),
                   "/data/data/dev.linx.app/files/rootfs/tmp/.X11-unix/X0") == 0);
+    assert(strcmp(linx_translate_path("/dev/shm", buf, sizeof(buf)),
+                  "/data/data/dev.linx.app/files/rootfs/tmp") == 0);
+    assert(strcmp(linx_translate_path("/dev/shm/org.mozilla.ipc.1", buf, sizeof(buf)),
+                  "/data/data/dev.linx.app/files/rootfs/tmp/org.mozilla.ipc.1") == 0);
     assert(strcmp(linx_translate_path("/", buf, sizeof(buf)),
                   "/data/data/dev.linx.app/files/rootfs") == 0);
 
