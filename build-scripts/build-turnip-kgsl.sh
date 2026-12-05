@@ -5,7 +5,7 @@ set -euo pipefail
 
 SYSROOT="$(realpath "$1")"
 OUT_PREFIX="$(realpath "$2")"
-MESA_TAG="${MESA_TAG:-mesa-25.0.2}"
+MESA_TAG="${MESA_TAG:-mesa-26.3.1}"
 
 WORKDIR="$(mktemp -d /tmp/linx_mesa_XXXXXX)"
 trap 'rm -rf "$WORKDIR"' EXIT

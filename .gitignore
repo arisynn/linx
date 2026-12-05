@@ -9,6 +9,7 @@ android/local.properties
 *.keystore
 *.jks
 dist/
+dist-*/
 build/
 
 # IDE / OS
