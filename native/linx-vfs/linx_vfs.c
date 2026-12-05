@@ -251,6 +251,22 @@ int creat64(const char* pathname, mode_t mode) {
     return open64(pathname, O_CREAT | O_WRONLY | O_TRUNC, mode);
 }
 
+int __open_2(const char* pathname, int flags) {
+    return open(pathname, flags);
+}
+
+int __open64_2(const char* pathname, int flags) {
+    return open64(pathname, flags);
+}
+
+int __openat_2(int dirfd, const char* pathname, int flags) {
+    return openat(dirfd, pathname, flags);
+}
+
+int __openat64_2(int dirfd, const char* pathname, int flags) {
+    return openat64(dirfd, pathname, flags);
+}
+
 FILE* fopen(const char* pathname, const char* mode) {
     RESOLVE_NEXT(FILE*, fopen, (const char*, const char*));
     char buf[PATH_MAX];
@@ -527,6 +543,11 @@ char* realpath(const char* path, char* resolved_path) {
     return res;
 }
 
+char* __realpath_chk(const char* path, char* resolved_path, size_t resolved_len) {
+    (void)resolved_len;
+    return realpath(path, resolved_path);
+}
+
 int chdir(const char* path) {
     RESOLVE_NEXT(int, chdir, (const char*));
     char buf[PATH_MAX];
@@ -548,6 +569,11 @@ char* getcwd(char* buf, size_t size) {
         linx_untranslate_path(res, size ? size : strlen(res) + 1);
     }
     return res;
+}
+
+char* __getcwd_chk(char* buf, size_t len, size_t buflen) {
+    (void)buflen;
+    return getcwd(buf, len);
 }
 
 static int is_proc_self_exe(const char* pathname) {
@@ -589,6 +615,16 @@ ssize_t readlinkat(int dirfd, const char* pathname, char* out, size_t bufsiz) {
     RESOLVE_NEXT(ssize_t, readlinkat, (int, const char*, char*, size_t));
     char buf[PATH_MAX];
     return real_readlinkat(dirfd, linx_translate_path(pathname, buf, sizeof(buf)), out, bufsiz);
+}
+
+ssize_t __readlink_chk(const char* pathname, char* out, size_t len, size_t buflen) {
+    (void)buflen;
+    return readlink(pathname, out, len);
+}
+
+ssize_t __readlinkat_chk(int dirfd, const char* pathname, char* out, size_t len, size_t buflen) {
+    (void)buflen;
+    return readlinkat(dirfd, pathname, out, len);
 }
 
 int mkdir(const char* pathname, mode_t mode) {
