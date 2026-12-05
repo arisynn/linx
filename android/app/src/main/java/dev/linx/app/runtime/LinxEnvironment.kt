@@ -55,9 +55,9 @@ class LinxEnvironment(context: Context) {
     }
 
     fun isRootfsInstalled(): Boolean {
-        val ldSo = File(rootfsDir, "lib/ld-linux-aarch64.so.1")
-        val bash = File(rootfsDir, "bin/bash")
-        return ldSo.exists() && bash.exists()
+        val ldSo = resolveLdLoader()
+        val bash = resolveBashBinary()
+        return ldSo != null && bash != null
     }
 
     fun isFirefoxInstalled(): Boolean {
@@ -65,45 +65,79 @@ class LinxEnvironment(context: Context) {
         return ff.exists()
     }
 
+    private fun resolveLdLoader(): File? {
+        val candidates = listOf(
+            File(rootfsDir, "usr/lib/ld-linux-aarch64.so.1"),
+            File(rootfsDir, "lib/ld-linux-aarch64.so.1")
+        )
+        return candidates.firstOrNull { it.exists() }
+    }
+
+    private fun resolveBashBinary(): File? {
+        val candidates = listOf(
+            File(rootfsDir, "usr/bin/bash"),
+            File(rootfsDir, "bin/bash")
+        )
+        return candidates.firstOrNull { it.exists() }
+    }
+
     fun buildShellEnvironment(): Array<String> {
         ensureDirectories()
+        val rootfsReady = isRootfsInstalled()
         val path = buildString {
-            append(privateBinDir.absolutePath)
-            if (isRootfsInstalled()) {
-                append(":/usr/local/bin:/usr/bin:/bin")
+            if (rootfsReady) {
+                append("/usr/local/bin:/usr/bin:/bin:")
             }
+            append(privateBinDir.absolutePath)
             append(":/system/bin:/system/xbin")
         }
         val env = mutableListOf(
             "TERM=xterm-256color",
             "COLORTERM=truecolor",
-            "HOME=${homeDir.absolutePath}",
-            "TMPDIR=${tmpDir.absolutePath}",
+            "HOME=${if (rootfsReady) "/home/linx" else homeDir.absolutePath}",
+            "TMPDIR=${if (rootfsReady) "/tmp" else tmpDir.absolutePath}",
             "LINX_HOME=${filesDir.absolutePath}",
             "LINX_ROOTFS=${rootfsDir.absolutePath}",
             "LINX_BIN=${privateBinDir.absolutePath}",
             "PATH=$path",
-            "LANG=en_US.UTF-8",
+            "LANG=C.UTF-8",
+            "SSL_CERT_FILE=${rootfsDir.absolutePath}/etc/ssl/certs/ca-certificates.crt",
             "PS1=\\[\\e[1;36m\\]linx\\[\\e[0m\\]:\\[\\e[1;32m\\]\\w\\[\\e[0m\\]\\$ "
         )
-        val vfsLib = File(privateBinDir, "liblinx_vfs.so")
-        if (isRootfsInstalled() && vfsLib.exists()) {
-            env.add("LD_PRELOAD=${vfsLib.absolutePath}")
+        if (rootfsReady) {
+            val preloadLibs = listOf(
+                File(rootfsDir, "usr/lib/liblinx_vfs.so"),
+                File(rootfsDir, "usr/lib/libandroid-shmem.so")
+            ).filter { it.exists() }.joinToString(":") { it.absolutePath }
+            if (preloadLibs.isNotEmpty()) {
+                env.add("LD_PRELOAD=$preloadLibs")
+            }
+            env.add("LD_LIBRARY_PATH=${rootfsDir.absolutePath}/usr/lib:${rootfsDir.absolutePath}/lib")
         }
         return env.toTypedArray()
     }
 
     fun resolveShellCommand(): Pair<String, Array<String>> {
-        val ldSo = File(rootfsDir, "lib/ld-linux-aarch64.so.1")
-        val bash = File(rootfsDir, "bin/bash")
-        if (ldSo.exists() && bash.exists()) {
-            return ldSo.absolutePath to arrayOf(
+        val ldSo = resolveLdLoader()
+        val bash = resolveBashBinary()
+        if (ldSo != null && bash != null) {
+            val vfsLib = File(rootfsDir, "usr/lib/liblinx_vfs.so")
+            val shmemLib = File(rootfsDir, "usr/lib/libandroid-shmem.so")
+            val preloads = listOf(vfsLib, shmemLib).filter { it.exists() }.joinToString(":") { it.absolutePath }
+            val args = mutableListOf(
                 ldSo.absolutePath,
+                "--argv0",
+                "-bash",
                 "--library-path",
-                "${rootfsDir.absolutePath}/lib:${rootfsDir.absolutePath}/usr/lib",
-                bash.absolutePath,
-                "-l"
+                "${rootfsDir.absolutePath}/usr/lib:${rootfsDir.absolutePath}/lib"
             )
+            if (preloads.isNotEmpty()) {
+                args.add("--preload")
+                args.add(preloads)
+            }
+            args.add(bash.absolutePath)
+            args.add("-i")
+            return ldSo.absolutePath to args.toTypedArray()
         }
         return "/system/bin/sh" to arrayOf("/system/bin/sh", "-i")
     }

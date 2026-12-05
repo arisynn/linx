@@ -1,5 +1,6 @@
 package dev.linx.app.input
 
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
 
@@ -33,9 +34,10 @@ data class TouchPoint(
  * Pure state-machine implementing a precision Laptop Trackpad on an Android touchscreen:
  * - 1-finger move: accelerated relative cursor movement
  * - 1-finger tap: Left Click
- * - 1-finger double-tap & drag: Left Button Hold + Drag (text selection / window resize)
- * - 2-finger tap: Right Click (context menu)
- * - 2-finger move: Smooth vertical & horizontal scroll
+ * - 1-finger double-tap & drag: Left Button Hold + Drag (text selection / window drag)
+ * - Hold 1st finger + tap 2nd finger: Instant Right Click (most reliable on phone!)
+ * - 2-finger simultaneous tap: Right Click (with generous slop & scroll deadzone)
+ * - 2-finger drag: Smooth vertical & horizontal scroll
  * - 2-finger pinch: Zoom (Ctrl + Scroll)
  * - 3-finger tap: Middle Click (open link in new tab)
  * Also supports toggling to DIRECT_TOUCH mode.
@@ -61,11 +63,24 @@ class LinxTrackpadController(
     private var lastSingleTapTimeMs = -10_000L
     private var isTapDragging = false
 
+    // Secondary-finger quick-tap tracking (Hold 1 finger + Tap 2nd finger = Right Click!)
+    private var secondaryTapPointerId: Int? = null
+    private var secondaryTapDownTimeMs = 0L
+    private var secondaryTapMoveDist = 0f
+    private var twoFingerScrollActive = false
+    private var twoFingerAccumMove = 0f
+    private var handledClickDuringGesture = false
+
     companion object {
-        private const val TAP_MAX_DURATION_MS = 240L
-        private const val TAP_MAX_SLOP_PX = 24f
+        private const val TAP_MAX_DURATION_MS = 260L
+        private const val TWO_FINGER_TAP_MAX_DURATION_MS = 340L
+        private const val TAP_MAX_SLOP_PX = 28f
+        private const val TWO_FINGER_TAP_SLOP_PX = 64f
         private const val DOUBLE_TAP_WINDOW_MS = 280L
-        private const val PINCH_DEADZONE_PX = 10f
+        private const val SECONDARY_TAP_MAX_DURATION_MS = 320L
+        private const val SECONDARY_TAP_MAX_SLOP_PX = 54f
+        private const val SCROLL_START_DEADZONE_PX = 18f
+        private const val PINCH_DEADZONE_PX = 14f
     }
 
     fun updateSurfaceSize(width: Float, height: Float) {
@@ -83,6 +98,11 @@ class LinxTrackpadController(
             maxPointersInGesture = points.size
             totalMoveDist = 0f
             lastTwoFingerDist = null
+            secondaryTapPointerId = null
+            secondaryTapMoveDist = 0f
+            twoFingerScrollActive = false
+            twoFingerAccumMove = 0f
+            handledClickDuringGesture = false
 
             if (mode == InputMode.TRACKPAD &&
                 points.size == 1 &&
@@ -105,6 +125,19 @@ class LinxTrackpadController(
             if (isTapDragging && points.size > 1) {
                 isTapDragging = false
                 events.add(PointerEventOut.ButtonUp(MouseButton.LEFT, cursorX, cursorY))
+            }
+            // Track newly landed 2nd finger for Hold-1 + Tap-2 Right Click
+            if (mode == InputMode.TRACKPAD && points.size == 2) {
+                val newPointer = points.firstOrNull { !lastPoints.containsKey(it.id) }
+                if (newPointer != null) {
+                    secondaryTapPointerId = newPointer.id
+                    secondaryTapDownTimeMs = timeMs
+                    secondaryTapMoveDist = 0f
+                    twoFingerScrollActive = false
+                    twoFingerAccumMove = 0f
+                }
+            } else if (points.size >= 3) {
+                secondaryTapPointerId = null
             }
         }
 
@@ -157,20 +190,38 @@ class LinxTrackpadController(
                 val prev0 = lastPoints[p0.id]
                 val prev1 = lastPoints[p1.id]
                 if (prev0 != null && prev1 != null) {
+                    val d0 = hypot(p0.x - prev0.x, p0.y - prev0.y)
+                    val d1 = hypot(p1.x - prev1.x, p1.y - prev1.y)
+
+                    if (secondaryTapPointerId == p0.id) secondaryTapMoveDist += d0
+                    if (secondaryTapPointerId == p1.id) secondaryTapMoveDist += d1
+
                     val avgDx = ((p0.x - prev0.x) + (p1.x - prev1.x)) * 0.5f
                     val avgDy = ((p0.y - prev0.y) + (p1.y - prev1.y)) * 0.5f
-                    totalMoveDist += hypot(avgDx, avgDy)
+                    val avgStep = hypot(avgDx, avgDy)
+                    totalMoveDist += avgStep
+                    twoFingerAccumMove += avgStep
 
                     val currDist = distance(p0, p1)
                     val prevDist = lastTwoFingerDist ?: currDist
                     val pinchDelta = currDist - prevDist
 
-                    if (kotlin.math.abs(pinchDelta) > PINCH_DEADZONE_PX) {
+                    if (abs(pinchDelta) > PINCH_DEADZONE_PX) {
+                        twoFingerScrollActive = true
+                        secondaryTapPointerId = null
                         events.add(PointerEventOut.PinchZoom(pinchDelta / 120f))
                         lastTwoFingerDist = currDist
-                    } else if (hypot(avgDx, avgDy) > 0.5f) {
-                        val sign = if (naturalScroll) 1f else -1f
-                        events.add(PointerEventOut.Scroll(avgDx * sign, avgDy * sign))
+                    } else if (twoFingerScrollActive || twoFingerAccumMove > SCROLL_START_DEADZONE_PX) {
+                        // Only enter scroll once both fingers actually moved beyond deadzone
+                        val bothMoved = d0 > 1.2f && d1 > 1.2f
+                        if (twoFingerScrollActive || bothMoved) {
+                            twoFingerScrollActive = true
+                            secondaryTapPointerId = null
+                            if (avgStep > 0.5f) {
+                                val sign = if (naturalScroll) 1f else -1f
+                                events.add(PointerEventOut.Scroll(avgDx * sign, avgDy * sign))
+                            }
+                        }
                     }
                 }
             }
@@ -183,24 +234,47 @@ class LinxTrackpadController(
     fun onUp(remainingPoints: List<TouchPoint>, timeMs: Long): List<PointerEventOut> {
         val events = mutableListOf<PointerEventOut>()
 
+        // Hold 1st finger + quick-tap 2nd finger = Instant Right Click!
+        if (mode == InputMode.TRACKPAD &&
+            remainingPoints.size == 1 &&
+            secondaryTapPointerId != null &&
+            !twoFingerScrollActive
+        ) {
+            val secId = secondaryTapPointerId!!
+            val secLifted = remainingPoints.none { it.id == secId }
+            val secDuration = timeMs - secondaryTapDownTimeMs
+            if (secLifted &&
+                secDuration <= SECONDARY_TAP_MAX_DURATION_MS &&
+                secondaryTapMoveDist <= SECONDARY_TAP_MAX_SLOP_PX
+            ) {
+                events.add(PointerEventOut.Click(MouseButton.RIGHT, cursorX, cursorY))
+                handledClickDuringGesture = true
+            }
+            secondaryTapPointerId = null
+            secondaryTapMoveDist = 0f
+        }
+
         if (remainingPoints.isEmpty()) {
             if (mode == InputMode.DIRECT_TOUCH) {
                 events.add(PointerEventOut.ButtonUp(MouseButton.LEFT, cursorX, cursorY))
             } else {
                 val duration = timeMs - gestureStartTimeMs
-                val isTap = duration <= TAP_MAX_DURATION_MS && totalMoveDist <= TAP_MAX_SLOP_PX
 
                 if (isTapDragging) {
                     isTapDragging = false
                     events.add(PointerEventOut.ButtonUp(MouseButton.LEFT, cursorX, cursorY))
-                } else if (isTap) {
+                } else if (!handledClickDuringGesture && !twoFingerScrollActive) {
                     when (maxPointersInGesture) {
-                        1 -> {
+                        1 -> if (duration <= TAP_MAX_DURATION_MS && totalMoveDist <= TAP_MAX_SLOP_PX) {
                             lastSingleTapTimeMs = timeMs
                             events.add(PointerEventOut.Click(MouseButton.LEFT, cursorX, cursorY))
                         }
-                        2 -> events.add(PointerEventOut.Click(MouseButton.RIGHT, cursorX, cursorY))
-                        3 -> events.add(PointerEventOut.Click(MouseButton.MIDDLE, cursorX, cursorY))
+                        2 -> if (duration <= TWO_FINGER_TAP_MAX_DURATION_MS && totalMoveDist <= TWO_FINGER_TAP_SLOP_PX) {
+                            events.add(PointerEventOut.Click(MouseButton.RIGHT, cursorX, cursorY))
+                        }
+                        3 -> if (duration <= TWO_FINGER_TAP_MAX_DURATION_MS && totalMoveDist <= TWO_FINGER_TAP_SLOP_PX) {
+                            events.add(PointerEventOut.Click(MouseButton.MIDDLE, cursorX, cursorY))
+                        }
                     }
                 }
             }
@@ -209,10 +283,16 @@ class LinxTrackpadController(
             maxPointersInGesture = 0
             totalMoveDist = 0f
             lastTwoFingerDist = null
+            secondaryTapPointerId = null
+            secondaryTapMoveDist = 0f
+            twoFingerScrollActive = false
+            twoFingerAccumMove = 0f
+            handledClickDuringGesture = false
         } else {
             syncPoints(remainingPoints)
             if (remainingPoints.size < 2) {
                 lastTwoFingerDist = null
+                twoFingerScrollActive = false
             }
         }
 

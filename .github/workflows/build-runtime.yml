@@ -1,0 +1,83 @@
+name: Build Linx Zero-PRoot Runtime (Arch ARM64)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'native/linx-vfs/**'
+      - 'rootfs/**'
+      - 'build-scripts/assemble-rootfs.py'
+      - '.github/workflows/build-runtime.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-runtime:
+    name: Build liblinx_vfs.so & Arch ARM64 Base RootFS
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install AArch64 cross-toolchain & archive tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu zstd curl python3
+
+      - name: Run host unit tests for linx_path
+        run: |
+          set -euo pipefail
+          gcc -Wall -Wextra -Werror -I native/linx-vfs \
+            native/linx-vfs/linx_path.c \
+            native/linx-vfs/tests/test_vfs.c \
+            -o /tmp/test_vfs
+          /tmp/test_vfs
+
+      - name: Cross-compile liblinx_vfs.so & libandroid-shmem.so (AArch64 glibc)
+        run: |
+          set -euo pipefail
+          mkdir -p build/vfs-aarch64
+          aarch64-linux-gnu-gcc -shared -fPIC -O2 -Wall -Wextra -Wno-unused-parameter \
+            -Wl,-z,max-page-size=16384 \
+            -I native/linx-vfs \
+            native/linx-vfs/linx_path.c \
+            native/linx-vfs/linx_vfs.c \
+            -ldl -o build/vfs-aarch64/liblinx_vfs.so
+
+          aarch64-linux-gnu-gcc -shared -fPIC -O2 -Wall -Wextra -Wno-unused-parameter \
+            -Wl,-z,max-page-size=16384 \
+            native/linx-vfs/linx_shmem.c \
+            -lpthread -o build/vfs-aarch64/libandroid-shmem.so
+
+          file build/vfs-aarch64/*.so
+          ls -lh build/vfs-aarch64/*.so
+
+      - name: Assemble Arch Linux ARM64 base RootFS bundle
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          python3 build-scripts/assemble-rootfs.py \
+            build/vfs-aarch64 \
+            rootfs \
+            dist/linx-rootfs-base.tar.gz
+
+          (
+            cd dist
+            sha256sum linx-rootfs-base.tar.gz > sha256sums-rootfs.txt
+            cat sha256sums-rootfs.txt
+            ls -lh linx-rootfs-base.tar.gz
+          )
+
+      - name: Upload RootFS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linx-rootfs-base
+          path: |
+            dist/linx-rootfs-base.tar.gz
+            dist/sha256sums-rootfs.txt
+          if-no-files-found: error

@@ -1,9 +1,12 @@
 package dev.linx.app
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -36,6 +39,7 @@ import dev.linx.app.runtime.LinxAppEntry
 import dev.linx.app.runtime.LinxEnvironment
 import dev.linx.app.runtime.PerformanceProfile
 import dev.linx.app.runtime.RunningLinxApp
+import dev.linx.app.runtime.RuntimeInstaller
 import dev.linx.app.terminal.AnsiTerminalBuffer
 import dev.linx.app.terminal.TerminalLine
 import dev.linx.app.ui.DiagnosticsScreen
@@ -80,6 +84,9 @@ class MainActivity : ComponentActivity() {
                 var terminalLines by remember { mutableStateOf<List<TerminalLine>>(emptyList()) }
                 var shellRunning by remember { mutableStateOf(false) }
                 var shellLabel by remember { mutableStateOf("Linx Native PTY") }
+                var rootfsInstalled by remember { mutableStateOf(linxEnv.isRootfsInstalled()) }
+                var installStatusText by remember { mutableStateOf("") }
+                var isInstallingBundle by remember { mutableStateOf(false) }
 
                 fun refreshProbe() {
                     scope.launch {
@@ -87,6 +94,7 @@ class MainActivity : ComponentActivity() {
                             LinxProbeBridge.runProbe(linxEnv.privateBinDir.absolutePath)
                         }
                         probeReport = report
+                        rootfsInstalled = linxEnv.isRootfsInstalled()
                         apps = linxEnv.discoverApps()
                     }
                 }
@@ -94,25 +102,28 @@ class MainActivity : ComponentActivity() {
                 fun startOrRestartShell() {
                     ptySession?.stop()
                     terminalBuffer.reset()
+                    rootfsInstalled = linxEnv.isRootfsInstalled()
                     val banner = buildString {
                         append("\u001B[1;36m=== LINX NATIVE TERMINAL (Zero-PRoot PTY) ===\u001B[0m\n")
-                        append("\u001B[32mHome:\u001B[0m ${linxEnv.homeDir.absolutePath}\n")
-                        append("\u001B[32mRootFS:\u001B[0m ${if (linxEnv.isRootfsInstalled()) "Arch ARM64 glibc (Active)" else "Slim Core M1 (/system/bin/sh)"}\n")
-                        append("\u001B[90mKetik 'uname -a', 'id', 'ls -la /dev/kgsl-3d0' untuk uji cepat.\u001B[0m\n\n")
+                        append("\u001B[32mRootFS:\u001B[0m ${if (rootfsInstalled) "Arch ARM64 glibc + liblinx_vfs.so (Active)" else "Slim Core M1 (/system/bin/sh)"}\n")
+                        append("\u001B[90mKetik 'uname -a', 'ldd --version', atau 'linx-pkg info'.\u001B[0m\n\n")
                     }
                     terminalBuffer.append(banner)
                     terminalLines = terminalBuffer.snapshot()
 
                     val (cmd, args) = linxEnv.resolveShellCommand()
-                    shellLabel = if (linxEnv.isRootfsInstalled()) "Arch ARM64 bash" else "Linx PTY (/system/bin/sh)"
+                    shellLabel = if (rootfsInstalled) "Arch ARM64 bash (glibc)" else "Linx PTY (/system/bin/sh)"
 
-                    val session = LinxPtySession(
+                    lateinit var session: LinxPtySession
+                    session = LinxPtySession(
                         onOutput = { chunk ->
+                            if (ptySession !== session) return@LinxPtySession
                             terminalBuffer.append(chunk)
                             val snap = terminalBuffer.snapshot()
                             runOnUiThread { terminalLines = snap }
                         },
                         onExit = { code ->
+                            if (ptySession !== session) return@LinxPtySession
                             terminalBuffer.append("\n\u001B[33m[Process exited with code $code]\u001B[0m\n")
                             val snap = terminalBuffer.snapshot()
                             runOnUiThread {
@@ -123,16 +134,22 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                     ptySession = session
+                    val cwdDir = if (rootfsInstalled) {
+                        java.io.File(linxEnv.rootfsDir, "home/linx").apply { mkdirs() }.absolutePath
+                    } else {
+                        linxEnv.homeDir.absolutePath
+                    }
                     val started = session.start(
                         cmd = cmd,
                         args = args,
                         env = linxEnv.buildShellEnvironment(),
-                        cwd = linxEnv.homeDir.absolutePath,
+                        cwd = cwdDir,
                         rows = 32,
                         cols = 80
                     )
                     shellRunning = started
-                    if (started && runningApps.none { it.id == "terminal" }) {
+                    if (started) {
+                        runningApps.removeAll { it.id == "terminal" }
                         runningApps.add(
                             RunningLinxApp(
                                 id = "terminal",
@@ -141,6 +158,36 @@ class MainActivity : ComponentActivity() {
                                 iconType = AppIconType.TERMINAL
                             )
                         )
+                    }
+                }
+
+                val bundlePicker = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri: Uri? ->
+                    if (uri == null) return@rememberLauncherForActivityResult
+                    scope.launch {
+                        isInstallingBundle = true
+                        installStatusText = "Membuka arsip .tar.gz..."
+                        val result = withContext(Dispatchers.IO) {
+                            contentResolver.openInputStream(uri)?.use { stream ->
+                                RuntimeInstaller.extractTarGz(stream, linxEnv.rootfsDir) { prog ->
+                                    runOnUiThread {
+                                        installStatusText = "Ekstrak ${prog.entriesExtracted} file: ${prog.currentEntry}"
+                                    }
+                                }
+                            } ?: dev.linx.app.runtime.InstallResult(false, 0, "", "Gagal membuka stream file.")
+                        }
+                        isInstallingBundle = false
+                        rootfsInstalled = linxEnv.isRootfsInstalled()
+                        apps = linxEnv.discoverApps()
+                        installStatusText = if (result.success) {
+                            "SUKSES (${result.entriesExtracted} file) • SHA256: ${result.sha256Hex.take(16)}..."
+                        } else {
+                            result.message
+                        }
+                        if (result.success && rootfsInstalled) {
+                            startOrRestartShell()
+                        }
                     }
                 }
 
@@ -215,7 +262,7 @@ class MainActivity : ComponentActivity() {
                                 apps = apps,
                                 runningApps = runningApps,
                                 profile = profile,
-                                rootfsInstalled = linxEnv.isRootfsInstalled(),
+                                rootfsInstalled = rootfsInstalled,
                                 onLaunchApp = { app ->
                                     if (app.id == "terminal") {
                                         selectedTab = 1
@@ -256,9 +303,13 @@ class MainActivity : ComponentActivity() {
                             2 -> DiagnosticsScreen(
                                 probe = probeReport,
                                 profile = profile,
+                                rootfsInstalled = rootfsInstalled,
+                                installStatusText = installStatusText,
+                                isInstallingBundle = isInstallingBundle,
                                 trackpadSensitivity = sensitivity,
                                 naturalScroll = naturalScroll,
                                 onSelectProfile = { profile = it },
+                                onImportBundle = { bundlePicker.launch(arrayOf("*/*")) },
                                 onSensitivityChange = { sensitivity = it },
                                 onNaturalScrollChange = { naturalScroll = it },
                                 onRerunProbe = { refreshProbe() },

@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -164,39 +163,35 @@ fun TerminalScreen(
             }
         }
 
-        // Terminal Output Viewport
-        SelectionContainer(
+        // Terminal Output Viewport (direct LazyColumn with weight(1f) so Extra Keys & Input Dock stay pinned)
+        LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(lines, key = { it.id }) { line ->
-                    val annotated = remember(line) {
-                        buildAnnotatedString {
-                            for (span in line.spans) {
-                                withStyle(
-                                    SpanStyle(
-                                        color = Color(span.fgColorArgb),
-                                        fontWeight = if (span.bold) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                ) {
-                                    append(span.text)
-                                }
+            items(lines, key = { it.id }) { line ->
+                val annotated = remember(line) {
+                    buildAnnotatedString {
+                        for (span in line.spans) {
+                            withStyle(
+                                SpanStyle(
+                                    color = Color(span.fgColorArgb),
+                                    fontWeight = if (span.bold) FontWeight.Bold else FontWeight.Normal
+                                )
+                            ) {
+                                append(span.text)
                             }
                         }
                     }
-                    Text(
-                        text = annotated,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp
-                    )
                 }
+                Text(
+                    text = annotated,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp
+                )
             }
         }
 

@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""
+Assembles a minimal, zero-PRoot Arch Linux ARM64 glibc RootFS bundle
+(linx-rootfs-base.tar.gz) with liblinx_vfs.so, libandroid-shmem.so,
+linx-pkg, and linx-open pre-installed.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+
+MIRRORS = [
+    "http://mirror.archlinuxarm.org/aarch64",
+    "http://fl.us.mirror.archlinuxarm.org/aarch64",
+    "http://de.mirror.archlinuxarm.org/aarch64",
+]
+
+BASE_PACKAGES = [
+    "filesystem",
+    "glibc",
+    "gcc-libs",
+    "bash",
+    "readline",
+    "ncurses",
+    "coreutils",
+    "findutils",
+    "grep",
+    "sed",
+    "gawk",
+    "tar",
+    "gzip",
+    "xz",
+    "zstd",
+    "bzip2",
+    "zlib",
+    "openssl",
+    "ca-certificates",
+    "ca-certificates-mozilla",
+    "curl",
+    "file",
+    "which",
+    "less",
+    "nano",
+]
+
+SKIP_PACKAGES = {
+    "systemd",
+    "systemd-libs",
+    "systemd-sysvcompat",
+    "linux-aarch64",
+    "linux-api-headers",
+    "iana-etc",
+    "dbus-broker",
+    "dbus-broker-units",
+    "shadow",
+    "pam",
+    "pambase",
+    "util-linux",
+}
+
+
+def download_with_fallback(rel_path: str, dest: Path) -> None:
+    last_err = None
+    for mirror in MIRRORS:
+        url = f"{mirror}/{rel_path}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "LinxBuilder/0.2"})
+            with urllib.request.urlopen(req, timeout=45) as resp, open(dest, "wb") as out:
+                shutil.copyfileobj(resp, out)
+            return
+        except Exception as exc:
+            last_err = exc
+    raise RuntimeError(f"Failed to download {rel_path} from all mirrors: {last_err}")
+
+
+def parse_desc(text: str) -> dict:
+    fields = {}
+    current = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("%") and line.endswith("%"):
+            current = line.strip("%")
+            fields.setdefault(current, [])
+        elif current and line:
+            fields[current].append(line)
+    return fields
+
+
+def load_repo_db(repo: str, work_dir: Path) -> tuple[dict, dict]:
+    db_file = work_dir / f"{repo}.db"
+    print(f"[assemble] Fetching {repo}.db ...")
+    download_with_fallback(f"{repo}/{repo}.db", db_file)
+
+    packages = {}
+    provides = {}
+    with tarfile.open(db_file, "r:*") as tf:
+        for member in tf.getmembers():
+            if not member.name.endswith("/desc"):
+                continue
+            f = tf.extractfile(member)
+            if not f:
+                continue
+            data = parse_desc(f.read().decode("utf-8", errors="replace"))
+            name = data.get("NAME", [""])[0]
+            filename = data.get("FILENAME", [""])[0]
+            if not name or not filename:
+                continue
+            deps = data.get("DEPENDS", [])
+            entry = {
+                "name": name,
+                "repo": repo,
+                "filename": filename,
+                "depends": deps,
+            }
+            packages[name] = entry
+            provides[name] = name
+            for prov in data.get("PROVIDES", []):
+                base = re.split(r"[><=]", prov)[0]
+                provides.setdefault(base, name)
+    return packages, provides
+
+
+def main() -> int:
+    if len(sys.argv) < 4:
+        print("Usage: assemble-rootfs.py <vfs_lib_dir> <rootfs_overlay_dir> <output_tar_gz>")
+        return 1
+
+    vfs_lib_dir = Path(sys.argv[1]).resolve()
+    overlay_dir = Path(sys.argv[2]).resolve()
+    output_tar_gz = Path(sys.argv[3]).resolve()
+    output_tar_gz.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="linx_rootfs_") as tmp:
+        work = Path(tmp)
+        pkgs_cache = work / "pkgs"
+        rootfs = work / "rootfs"
+        pkgs_cache.mkdir()
+        rootfs.mkdir()
+
+        all_pkgs = {}
+        all_provides = {}
+        for repo in ("core", "extra"):
+            p, pr = load_repo_db(repo, work)
+            all_pkgs.update(p)
+            for k, v in pr.items():
+                all_provides.setdefault(k, v)
+
+        # Resolve dependency graph
+        resolved_order = []
+        visited = set()
+
+        def resolve(spec: str):
+            base = re.split(r"[><=]", spec)[0].strip()
+            if not base or base in SKIP_PACKAGES:
+                return
+            pkg_name = all_provides.get(base, base)
+            if pkg_name in visited or pkg_name in SKIP_PACKAGES:
+                return
+            if pkg_name not in all_pkgs:
+                print(f"[assemble] Skipping unresolved/virtual dep: {spec}")
+                return
+            visited.add(pkg_name)
+            for dep in all_pkgs[pkg_name]["depends"]:
+                resolve(dep)
+            resolved_order.append(pkg_name)
+
+        for pkg in BASE_PACKAGES:
+            resolve(pkg)
+
+        print(f"[assemble] Resolved {len(resolved_order)} packages: {', '.join(resolved_order)}")
+
+        # Create Arch merged-usr symlinks before extraction
+        for d in ("usr/bin", "usr/lib", "usr/share", "etc", "home/linx", "tmp", "var/cache/linx-pkg", "var/lib/linx-pkg", "run", "opt"):
+            (rootfs / d).mkdir(parents=True, exist_ok=True)
+
+        for link, target in [("bin", "usr/bin"), ("sbin", "usr/bin"), ("lib", "usr/lib"), ("lib64", "usr/lib")]:
+            lp = rootfs / link
+            if not lp.exists() and not lp.is_symlink():
+                lp.symlink_to(target)
+
+        # Download & extract each Arch ARM64 package
+        for name in resolved_order:
+            info = all_pkgs[name]
+            archive = pkgs_cache / info["filename"]
+            print(f"[assemble] Downloading {info['repo']}/{info['filename']} ...")
+            download_with_fallback(f"{info['repo']}/{info['filename']}", archive)
+            subprocess.run(
+                [
+                    "tar",
+                    "--no-same-owner",
+                    "--warning=no-unknown-keyword",
+                    "--exclude=.PKGINFO",
+                    "--exclude=.MTREE",
+                    "--exclude=.BUILDINFO",
+                    "--exclude=.INSTALL",
+                    "-xf",
+                    str(archive),
+                    "-C",
+                    str(rootfs),
+                ],
+                check=True,
+            )
+
+        # Install Linx native zero-PRoot shared libraries
+        for so_name in ("liblinx_vfs.so", "libandroid-shmem.so"):
+            src = vfs_lib_dir / so_name
+            if not src.exists():
+                raise FileNotFoundError(f"Missing compiled native library: {src}")
+            dst = rootfs / "usr/lib" / so_name
+            shutil.copy2(src, dst)
+            os.chmod(dst, 0o755)
+
+        # Install linx-pkg & linx-open (+ xdg-open symlink)
+        for script_name in ("linx-pkg", "linx-open"):
+            src = overlay_dir / "bin" / script_name
+            dst = rootfs / "usr/bin" / script_name
+            shutil.copy2(src, dst)
+            os.chmod(dst, 0o755)
+
+        xdg_open = rootfs / "usr/bin/xdg-open"
+        if xdg_open.exists() or xdg_open.is_symlink():
+            xdg_open.unlink()
+        xdg_open.symlink_to("linx-open")
+
+        # Write minimal essential /etc files
+        (rootfs / "etc/os-release").write_text(
+            'NAME="Linx Linux ARM64"\n'
+            'PRETTY_NAME="Linx Linux ARM64 (Arch Base • Zero-PRoot)"\n'
+            'ID=linx\n'
+            'ID_LIKE=arch\n'
+            'VERSION_ID="0.2.0"\n',
+            encoding="utf-8",
+        )
+        (rootfs / "etc/resolv.conf").write_text(
+            "nameserver 1.1.1.1\nnameserver 8.8.8.8\n",
+            encoding="utf-8",
+        )
+        (rootfs / "etc/hosts").write_text(
+            "127.0.0.1 localhost\n::1 localhost\n",
+            encoding="utf-8",
+        )
+        (rootfs / "etc/passwd").write_text(
+            "root:x:0:0:root:/root:/bin/bash\n"
+            "linx:x:1000:1000:Linx User:/home/linx:/bin/bash\n",
+            encoding="utf-8",
+        )
+        (rootfs / "etc/group").write_text(
+            "root:x:0:\nlinx:x:1000:\n",
+            encoding="utf-8",
+        )
+        (rootfs / "etc/nsswitch.conf").write_text(
+            "passwd: files\ngroup: files\nhosts: files dns\n",
+            encoding="utf-8",
+        )
+        (rootfs / "var/lib/linx-pkg/installed.txt").write_text(
+            "\n".join(sorted(set(resolved_order))) + "\n",
+            encoding="utf-8",
+        )
+
+        # Ensure TLS root CA bundle exists out-of-the-box for curl & linx-pkg
+        host_ca = Path("/etc/ssl/certs/ca-certificates.crt")
+        if host_ca.exists():
+            ca_dst = rootfs / "etc/ssl/certs/ca-certificates.crt"
+            ca_dst.parent.mkdir(parents=True, exist_ok=True)
+            if ca_dst.is_symlink() or ca_dst.exists():
+                ca_dst.unlink()
+            shutil.copy2(host_ca, ca_dst)
+
+        # Strip bulky docs/manpages/locales to keep base RootFS fast & slim
+        for trim_rel in ("usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/gtk-doc", "usr/include"):
+            tp = rootfs / trim_rel
+            if tp.is_dir():
+                shutil.rmtree(tp, ignore_errors=True)
+
+        # Pack cleanly as POSIX/USTAR tar.gz (directly extractable by Linx Android APK!)
+        print(f"[assemble] Packing {output_tar_gz} ...")
+        subprocess.run(
+            ["tar", "--format=pax", "-czf", str(output_tar_gz), "-C", str(rootfs), "."],
+            check=True,
+        )
+
+    size_mb = output_tar_gz.stat().st_size / (1024 * 1024)
+    print(f"[assemble] Done! {output_tar_gz.name} = {size_mb:.2f} MB")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

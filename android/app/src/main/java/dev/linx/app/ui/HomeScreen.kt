@@ -81,7 +81,7 @@ fun HomeScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "LINX",
                     color = LinxColors.Cyan,
@@ -92,10 +92,12 @@ fun HomeScreen(
                 Text(
                     text = "Parallel Space • Direct-GPU Linux Hub",
                     color = LinxColors.TextSecondary,
-                    fontSize = 12.sp
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-
+            Spacer(modifier = Modifier.width(8.dp))
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = LinxColors.SurfaceElevated,
@@ -103,7 +105,7 @@ fun HomeScreen(
                 modifier = Modifier.clickable { onOpenDiagnostics() }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val ok = probe?.kgslAvailable == true && probe.privateExecPassed
@@ -111,14 +113,16 @@ fun HomeScreen(
                         imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.Memory,
                         contentDescription = null,
                         tint = if (ok) LinxColors.Emerald else LinxColors.Amber,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(14.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = if (probe == null) "Probing..." else if (probe.kgslAvailable) "KGSL ${probe.kgslChipIdHex}" else "Probe",
                         color = LinxColors.TextPrimary,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

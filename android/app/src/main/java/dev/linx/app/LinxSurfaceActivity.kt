@@ -148,7 +148,7 @@ private fun LinxSurfaceScreen(
     var scrollOffsetY by remember { mutableFloatStateOf(0f) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var isDragging by remember { mutableStateOf(false) }
-    var lastEventLabel by remember { mutableStateOf("Trackpad siap • 1f geser/tap • 2f klik kanan/scroll/pinch • 3f middle-click") }
+    var lastEventLabel by remember { mutableStateOf("Trackpad siap • 1f geser/tap • Tahan 1f + ketuk = Klik Kanan • 2f scroll/pinch") }
     var contextMenuPos by remember { mutableStateOf<Offset?>(null) }
     var showAppSwitcher by remember { mutableStateOf(false) }
     var showImeField by remember { mutableStateOf(false) }

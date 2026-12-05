@@ -58,10 +58,27 @@ class LinxTrackpadControllerTest {
     fun twoFingerMoveProducesScroll() {
         val ctrl = LinxTrackpadController(1920f, 1080f, naturalScroll = true)
         ctrl.onDown(listOf(TouchPoint(0, 300f, 500f), TouchPoint(1, 450f, 500f)), 100L)
-        val out = ctrl.onMove(listOf(TouchPoint(0, 300f, 460f), TouchPoint(1, 450f, 460f)))
+        val out = ctrl.onMove(listOf(TouchPoint(0, 300f, 440f), TouchPoint(1, 450f, 440f)))
         assertEquals(1, out.size)
         val scroll = out[0] as PointerEventOut.Scroll
         assertTrue(scroll.dy < 0f)
+    }
+
+    @Test
+    fun holdFirstFingerAndTapSecondFingerProducesInstantRightClick() {
+        val ctrl = LinxTrackpadController(1920f, 1080f)
+        // Hold 1st finger and aim cursor
+        ctrl.onDown(listOf(TouchPoint(0, 200f, 200f)), 100L)
+        ctrl.onMove(listOf(TouchPoint(0, 260f, 240f)))
+        // Tap 2nd finger while 1st stays down
+        ctrl.onDown(listOf(TouchPoint(0, 260f, 240f), TouchPoint(1, 500f, 500f)), 500L)
+        val out = ctrl.onUp(listOf(TouchPoint(0, 260f, 240f)), 620L)
+        assertEquals(1, out.size)
+        val click = out[0] as PointerEventOut.Click
+        assertEquals(MouseButton.RIGHT, click.button)
+        // Lifting 1st finger afterwards must NOT emit a duplicate click
+        val finalOut = ctrl.onUp(emptyList(), 700L)
+        assertTrue(finalOut.isEmpty())
     }
 
     @Test

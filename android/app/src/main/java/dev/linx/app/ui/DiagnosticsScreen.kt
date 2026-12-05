@@ -44,9 +44,13 @@ import dev.linx.app.ui.theme.LinxColors
 fun DiagnosticsScreen(
     probe: HardwareProbeReport?,
     profile: PerformanceProfile,
+    rootfsInstalled: Boolean,
+    installStatusText: String,
+    isInstallingBundle: Boolean,
     trackpadSensitivity: Float,
     naturalScroll: Boolean,
     onSelectProfile: (PerformanceProfile) -> Unit,
+    onImportBundle: () -> Unit,
     onSensitivityChange: (Float) -> Unit,
     onNaturalScrollChange: (Boolean) -> Unit,
     onRerunProbe: () -> Unit,
@@ -139,6 +143,36 @@ fun DiagnosticsScreen(
                 ) {
                     Text("Copy Log", color = LinxColors.TextPrimary)
                 }
+            }
+        }
+
+        // RootFS & Bundles Card
+        SectionCard(title = "LINUX ROOTFS & BUNDLES (ZERO PROOT)") {
+            ProbeRow(
+                label = "Arch Linux ARM64 RootFS",
+                value = if (rootfsInstalled) "Terpasang (glibc + liblinx_vfs.so + linx-pkg)" else "Belum terpasang • Impor linx-rootfs-base.tar.gz",
+                ok = rootfsInstalled
+            )
+            if (installStatusText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = installStatusText,
+                    color = if (isInstallingBundle) LinxColors.Cyan else LinxColors.TextSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Button(
+                onClick = onImportBundle,
+                enabled = !isInstallingBundle,
+                colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Emerald, contentColor = LinxColors.Bg),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isInstallingBundle) "Mengekstrak Bundle..." else "Import RootFS / App Bundle (.tar.gz)",
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
 
