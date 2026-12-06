@@ -7,10 +7,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+enum class MicInputMode(val nativeValue: Int, val label: String, val subtitle: String) {
+    PHONE_MIC(0, "Mic HP", "Mikrofon fisik HP (normal)"),
+    SYSTEM_AUDIO(1, "Musik / Audio", "Hanya suara musik & aplikasi desktop (mik HP mati)"),
+    MIXED(2, "Mic + Musik", "Gabungkan suara mikrofon HP dan musik desktop")
+}
+
 data class LinxAudioState(
     val speakerReady: Boolean = false,
     val microphoneAllowed: Boolean = false,
-    val microphoneReady: Boolean = false
+    val microphoneReady: Boolean = false,
+    val micInputMode: MicInputMode = MicInputMode.PHONE_MIC
 )
 
 object LinxAudioSession {
@@ -28,13 +35,25 @@ object LinxAudioSession {
         val allowed = env.hasMicrophoneAccess()
         val speaker = LinxAudioBridge.nativeStartAudioServer(File(env.tmpDir, "linx_audio.sock").absolutePath)
         LinxAudioBridge.nativeStartLoopbackServer(File(env.tmpDir, "linx_loopback.sock").absolutePath)
-        val mic = if (enableMic && allowed) {
+        val mode = _state.value.micInputMode
+        LinxAudioBridge.nativeSetMicInputMode(mode.nativeValue)
+        val mic = if ((enableMic && allowed) || mode == MicInputMode.SYSTEM_AUDIO) {
             LinxAudioBridge.nativeStartMicServer(File(env.tmpDir, "linx_mic.sock").absolutePath)
         } else {
-            LinxAudioBridge.nativeStopMicServer()
-            false
+            // Keep mic socket listening so switching to System Audio / Music Only works live without restart
+            LinxAudioBridge.nativeStartMicServer(File(env.tmpDir, "linx_mic.sock").absolutePath)
         }
-        _state.value = LinxAudioState(speaker, allowed, mic)
+        _state.value = LinxAudioState(speaker, allowed, mic && (allowed || mode == MicInputMode.SYSTEM_AUDIO), mode)
+    }
+
+    @Synchronized
+    fun setMicInputMode(mode: MicInputMode) {
+        LinxAudioBridge.nativeSetMicInputMode(mode.nativeValue)
+        val current = _state.value
+        _state.value = current.copy(
+            micInputMode = mode,
+            microphoneReady = current.speakerReady && (current.microphoneAllowed || mode == MicInputMode.SYSTEM_AUDIO)
+        )
     }
 
     @Synchronized

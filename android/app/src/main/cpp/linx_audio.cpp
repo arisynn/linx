@@ -276,6 +276,16 @@ void playClientStream(int fd) {
 }
 
 std::atomic<unsigned int> activeMicrophones{0};
+constexpr int kMicPhone = 0;
+constexpr int kMicSystemOnly = 1;
+constexpr int kMicMixed = 2;
+std::atomic<int> micInputMode{kMicPhone};
+
+int64_t nowMonotonicMs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000LL + static_cast<int64_t>(ts.tv_nsec) / 1000000LL;
+}
 
 class MicrophoneCapture {
 public:
@@ -313,8 +323,108 @@ private:
 };
 
 void captureClientStream(int fd) {
+    const timeval timeout{0, 500000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+
     MicrophoneCapture capture;
-    linx::serveMicrophone(fd, capture, 750);
+    bool micActive = false;
+    bool lbActive = false;
+    int64_t nextMicRetryMs = 0;
+    std::map<uint64_t, uint64_t> lbCursors;
+    std::array<int16_t, LINX_MIC_MAX_FRAMES> micSamples{};
+    std::array<int16_t, LINX_MIC_MAX_FRAMES * 2> stereoSamples{};
+    std::array<int16_t, LINX_MIC_MAX_FRAMES> outSamples{};
+
+    auto stopMic = [&] {
+        if (micActive) {
+            capture.stop();
+            micActive = false;
+        }
+    };
+    auto ensureMic = [&]() -> bool {
+        if (micActive) return true;
+        const int64_t now = nowMonotonicMs();
+        if (now < nextMicRetryMs) return false;
+        if (!capture.start()) {
+            nextMicRetryMs = now + 1000;
+            return false;
+        }
+        micActive = true;
+        return true;
+    };
+    auto stopLoopback = [&] {
+        if (lbActive) {
+            loopbackMixer().removeConsumer();
+            lbCursors.clear();
+            lbActive = false;
+        }
+    };
+    auto ensureLoopback = [&] {
+        if (!lbActive) {
+            loopbackMixer().addConsumer();
+            lbActive = true;
+        }
+    };
+
+    for (;;) {
+        pollfd client{fd, POLLIN, 0};
+        int ready;
+        do {
+            ready = poll(&client, 1, micActive ? 750 : -1);
+        } while (ready < 0 && errno == EINTR);
+        if (ready == 0) {
+            stopMic();
+            continue;
+        }
+        if (ready < 0 || !(client.revents & POLLIN)) break;
+
+        uint8_t request[2];
+        ssize_t bytes;
+        do {
+            bytes = recv(fd, request, sizeof(request), MSG_WAITALL);
+        } while (bytes < 0 && errno == EINTR);
+        if (bytes != sizeof(request)) break;
+
+        const unsigned int frames = linx_mic_frame_count(request);
+        if (frames == 0 || frames > LINX_MIC_MAX_FRAMES) break;
+
+        const int mode = micInputMode.load(std::memory_order_relaxed);
+        if (mode == kMicSystemOnly) {
+            stopMic();
+            ensureLoopback();
+            loopbackMixer().read(lbCursors, stereoSamples.data(), frames);
+            for (unsigned int i = 0; i < frames; ++i) {
+                const int32_t mix = static_cast<int32_t>(stereoSamples[i * 2]) +
+                                    static_cast<int32_t>(stereoSamples[i * 2 + 1]);
+                outSamples[i] = static_cast<int16_t>(mix / 2);
+            }
+        } else if (mode == kMicMixed) {
+            ensureLoopback();
+            loopbackMixer().read(lbCursors, stereoSamples.data(), frames);
+            const bool haveMic = ensureMic() && capture.read(micSamples.data(), frames);
+            if (!haveMic) stopMic();
+            for (unsigned int i = 0; i < frames; ++i) {
+                int32_t v = (static_cast<int32_t>(stereoSamples[i * 2]) +
+                             static_cast<int32_t>(stereoSamples[i * 2 + 1])) / 2;
+                if (haveMic) v += static_cast<int32_t>(micSamples[i]);
+                if (v > 32767) v = 32767;
+                else if (v < -32768) v = -32768;
+                outSamples[i] = static_cast<int16_t>(v);
+            }
+        } else {
+            stopLoopback();
+            if (!(ensureMic() && capture.read(outSamples.data(), frames))) {
+                stopMic();
+                memset(outSamples.data(), 0, frames * sizeof(int16_t));
+            }
+        }
+
+        if (!linx::writePcm(fd, outSamples.data(), frames)) break;
+    }
+
+    stopMic();
+    stopLoopback();
 }
 
 void captureLoopbackStream(int fd) {
@@ -509,4 +619,15 @@ Java_dev_linx_app_nativebridge_LinxAudioBridge_nativeStopLoopbackServer(JNIEnv*,
 extern "C" JNIEXPORT jboolean JNICALL
 Java_dev_linx_app_nativebridge_LinxAudioBridge_nativeIsMicrophoneRecording(JNIEnv*, jclass) {
     return activeMicrophones.load() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_linx_app_nativebridge_LinxAudioBridge_nativeSetMicInputMode(JNIEnv*, jclass, jint mode) {
+    const int clamped = (mode == kMicSystemOnly || mode == kMicMixed) ? mode : kMicPhone;
+    micInputMode.store(clamped, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_linx_app_nativebridge_LinxAudioBridge_nativeGetMicInputMode(JNIEnv*, jclass) {
+    return micInputMode.load(std::memory_order_relaxed);
 }

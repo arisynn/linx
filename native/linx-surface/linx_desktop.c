@@ -517,21 +517,21 @@ static void paint_panel(void) {
         rect(left+6, 16, 1, 30, theme->border);
         left += 13;
         int avail = right - left;
-        int slots = max_int(1, avail / (compact ? 43 : 92));
+        int slots = max_int(1, avail / (compact ? 43 : 108));
         bool overflow = slots < window_count;
-        int visible = overflow ? max_int(1, (avail - 64) / (compact ? 46 : 88)) : window_count;
+        int arrows_w = overflow ? 60 : 0;
+        int visible = overflow ? max_int(1, (avail - arrows_w) / (compact ? 45 : 114)) : window_count;
         if (visible > window_count) visible = window_count;
         int max_scroll = max_int(0, window_count - visible);
         if (task_scroll > max_scroll) task_scroll = max_scroll;
         if (task_scroll < 0) task_scroll = 0;
 
-        if (overflow && avail < 110) {
+        if (overflow && avail < 116) {
             button(PANEL, left, 9, min_int(avail, 45), 44, WINDOWS, NULL, SHOW_WINDOWS, 0, false);
         } else {
-            int arrows_w = overflow ? 60 : 0;
             int width = max_int(41, min_int(165, (avail - arrows_w) / max_int(1, visible)));
             if (overflow) {
-                button(PANEL, left, 9, 28, 44, PREVIOUS, NULL, TASK_PREV, 0, task_scroll > 0);
+                button(PANEL, left, 9, 28, 44, PREVIOUS, NULL, TASK_PREV, 0, false);
                 left += 30;
             }
             for (int i = 0; i < visible && (task_scroll + i) < window_count; ++i) {
@@ -544,7 +544,7 @@ static void paint_panel(void) {
                 left += width;
             }
             if (overflow) {
-                button(PANEL, left, 9, 28, 44, NEXT, NULL, TASK_NEXT, 0, task_scroll < max_scroll);
+                button(PANEL, left, 9, 28, 44, NEXT, NULL, TASK_NEXT, 0, false);
             }
         }
     } else {

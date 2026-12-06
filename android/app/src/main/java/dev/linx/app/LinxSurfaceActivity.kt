@@ -53,6 +53,7 @@ import dev.linx.app.runtime.LinxAudioSession
 import dev.linx.app.runtime.LinxEnvironment
 import dev.linx.app.runtime.LinxSessionManager
 import dev.linx.app.runtime.LinxScreenShare
+import dev.linx.app.runtime.MicInputMode
 import dev.linx.app.terminal.TerminalInputView
 import dev.linx.app.ui.TerminalScreen
 import dev.linx.app.ui.theme.LinxAppearance
@@ -295,7 +296,9 @@ private fun LinxDisplay(
     val prefs = remember(context) { context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE) }
     var directTouch by rememberSaveable { mutableStateOf(prefs.getBoolean("direct_touch", false)) }
     val shareUrl by LinxScreenShare.url.collectAsState()
+    val audioState by LinxAudioSession.state.collectAsState()
     var sharingSheet by rememberSaveable { mutableStateOf(false) }
+    var audioSheet by rememberSaveable { mutableStateOf(false) }
     var sharingError by remember { mutableStateOf<String?>(null) }
     var installingTerminal by remember { mutableStateOf(false) }
     var terminalInstallError by remember { mutableStateOf<String?>(null) }
@@ -667,6 +670,18 @@ private fun LinxDisplay(
                             tint = if (holdLatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                     }
+                    IconButton(onClick = { audioSheet = true }) {
+                        val micMode = audioState.micInputMode
+                        Icon(
+                            when (micMode) {
+                                MicInputMode.PHONE_MIC -> Icons.Rounded.Mic
+                                MicInputMode.SYSTEM_AUDIO -> Icons.Rounded.MusicNote
+                                MicInputMode.MIXED -> Icons.Rounded.GraphicEq
+                            },
+                            "Audio & Mic source: ${micMode.label}",
+                            tint = if (micMode != MicInputMode.PHONE_MIC) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                     IconButton(onClick = {
                         sharingError = null
                         linkCopied = false
@@ -721,6 +736,74 @@ private fun LinxDisplay(
                 if (!installingTerminal) TextButton(onClick = { terminalInstallError = null }) { Text("Close") }
             }
         )
+    }
+
+    if (audioSheet) {
+        ModalBottomSheet(onDismissRequest = { audioSheet = false }) {
+            Column(
+                Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 22.dp, end = 22.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Sumber Mikrofon & Musik", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    "Pilih suara apa yang masuk saat mikrofon dibuka di Telegram atau aplikasi Linux (berubah langsung tanpa restart):",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                MicInputMode.entries.forEach { mode ->
+                    val selected = audioState.micInputMode == mode
+                    Surface(
+                        onClick = { LinxAudioSession.setMicInputMode(mode) },
+                        shape = MaterialTheme.shapes.large,
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                when (mode) {
+                                    MicInputMode.PHONE_MIC -> Icons.Rounded.Mic
+                                    MicInputMode.SYSTEM_AUDIO -> Icons.Rounded.MusicNote
+                                    MicInputMode.MIXED -> Icons.Rounded.GraphicEq
+                                },
+                                contentDescription = null,
+                                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    mode.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    mode.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            RadioButton(selected = selected, onClick = { LinxAudioSession.setMicInputMode(mode) })
+                        }
+                    }
+                }
+                HorizontalDivider()
+                FilledTonalButton(
+                    onClick = {
+                        audioSheet = false
+                        scope.launch(Dispatchers.IO) {
+                            env.runLinuxCommandAsync("DISPLAY=:0 nohup /usr/bin/linx-music >/tmp/linx_music.log 2>&1 &")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.LibraryMusic, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Buka Linx Music (Lagu HP / Local Storage)")
+                }
+            }
+        }
     }
 
     if (sharingSheet) {
@@ -782,6 +865,19 @@ private fun LinxDisplay(
                         onClick = { pointer.move(trackpad.cursorX, trackpad.cursorY); X11.sendClick(socketPath, 2); controls = false },
                         modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)
                     ) { Text("Middle click") }
+                }
+                Text("Sumber Mikrofon", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MicInputMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = audioState.micInputMode == mode,
+                            onClick = { LinxAudioSession.setMicInputMode(mode) },
+                            label = { Text(mode.label) }
+                        )
+                    }
                 }
                 Text("Input mode", style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

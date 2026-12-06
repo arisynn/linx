@@ -25,4 +25,10 @@ object LinxAudioBridge {
 
     @JvmStatic
     external fun nativeIsMicrophoneRecording(): Boolean
+
+    @JvmStatic
+    external fun nativeSetMicInputMode(mode: Int)
+
+    @JvmStatic
+    external fun nativeGetMicInputMode(): Int
 }
