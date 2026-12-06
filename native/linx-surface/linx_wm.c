@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -886,6 +887,16 @@ static void adopt_existing_windows(void) {
 }
 
 int main(int argc, char** argv) {
+    // linx-x11-start holds this inherited file description across startup.
+    if (argc == 3 && strcmp(argv[1], "--lock-fd") == 0) {
+        char *end;
+        long fd = strtol(argv[2], &end, 10);
+        if (end == argv[2] || *end || fd < 0 || fd > INT32_MAX) return 2;
+        int rc;
+        do { rc = flock((int)fd, LOCK_EX); } while (rc < 0 && errno == EINTR);
+        if (rc < 0) perror("linx-wm --lock-fd");
+        return rc == 0 ? 0 : 1;
+    }
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGCHLD, SIG_IGN);

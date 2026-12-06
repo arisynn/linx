@@ -8,7 +8,8 @@ Linx runs Arch Linux ARM64 desktop apps on Android. It uses a rootless, Zero-PRo
 - The X11 **Apps** menu discovers Linux desktop entries. Use the panel to switch windows, show the desktop, close the focused window, or tile two Linux windows. Drag the divider to adjust the split. The layout tiles side by side in landscape and stacks in portrait. The window manager also handles `Alt+Tab`, `Alt+F4`, `Alt+D` (desktop), and `Alt+F12` (launcher).
 - Move one finger to aim and tap to click. Press and hold, or double-tap and drag, to hold the left button. Tap with two fingers for a right click and with three for a middle click. Move two fingers to scroll or pinch to zoom. **Display controls** has explicit mouse buttons, a left-button lock, a keyboard toggle, and a PTY split.
 - **Settings → Appearance** synchronizes Light, Dark, or System appearance with the Linx desktop when it is open. The Android File Manager remains available from the workspace tabs and the desktop dock.
-- The app keeps the built-in PTY, AAudio/ALSA audio and mic, Firefox URL handoff, shared storage, and Shizuku `rish`.
+- Linx starts the Android speaker bridge automatically. In **Settings → Audio & Microphone**, tap **Allow microphone** once. Linux ALSA applications can then open the default input and output directly. **Test microphone and speaker** records a short clip in memory and plays it back using the Linux default ALSA device.
+- The built-in PTY, Firefox URL handoff, shared storage, and Shizuku `rish` are available from the same session.
 
 ## Build from source
 

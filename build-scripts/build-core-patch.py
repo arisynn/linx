@@ -3,7 +3,8 @@
 Builds the Linx Core Delta Patch:
   - usr/lib/liblinx_vfs.so (Zero-PRoot VFS, SELinux memfd, unified real HOME/TMPDIR)
   - usr/lib/libandroid-shmem.so
-  - usr/lib/alsa-lib/libasound_module_pcm_linx.so (ALSA ioplug -> Android AAudio stereo bridge!)
+  - usr/lib/alsa-lib/libasound_module_pcm_linx.so (ALSA PCM over Android AAudio)
+  - usr/bin/linx-audio-check (microphone and speaker loopback)
   - etc/asound.conf (routes ALSA default -> plug -> linx 48kHz S16_LE stereo)
   - usr/bin/linx-wm (Native desktop, dynamic viewport, tiling window manager and XTest input)
   - usr/bin/{pkg,linx-pkg,linx-ctl,linx,linx-firefox,linx-x11-start,linx-setup-storage,termux-setup-storage,rish,linx-open,xdg-open,linx-diag}
@@ -193,6 +194,8 @@ def main() -> int:
                 "aarch64-linux-gnu-gcc",
                 "-shared",
                 "-fPIC",
+                "-DPIC",
+                "-Wl,-z,defs",
                 "-O2",
                 "-Wall",
                 "-Wextra",
@@ -213,6 +216,23 @@ def main() -> int:
             check=True,
         )
         os.chmod(patch_root / "usr/lib/alsa-lib/libasound_module_pcm_linx.so", 0o755)
+
+        subprocess.run(
+            [
+                "aarch64-linux-gnu-gcc", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-Wl,-z,max-page-size=16384",
+                f"-I{dev_sys}/usr/include",
+                f"-L{dev_sys}/usr/lib",
+                f"-Wl,-rpath-link,{dev_sys}/usr/lib",
+                # Target libasound resolves its own libc symbols in the Arch runtime.
+                "-Wl,--allow-shlib-undefined",
+                str(repo_root / "native/linx-audio/linx_audio_check.c"),
+                "-lasound",
+                "-o", str(patch_root / "usr/bin/linx-audio-check"),
+            ],
+            check=True,
+        )
+        subprocess.run(["aarch64-linux-gnu-strip", str(patch_root / "usr/bin/linx-audio-check")], check=True)
 
         (patch_root / "etc/asound.conf").write_text(
             'defaults.namehint.showall on\n\n'

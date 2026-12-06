@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.linx.app.BuildConfig
 import dev.linx.app.nativebridge.HardwareProbeReport
+import dev.linx.app.runtime.LinxAudioState
 import dev.linx.app.runtime.PerformanceProfile
 import dev.linx.app.ui.theme.LinxColors
 import dev.linx.app.ui.theme.LinxAppearance
@@ -57,12 +58,12 @@ fun DiagnosticsScreen(
     resolvedResolution: String,
     rootfsInstalled: Boolean,
     storageGranted: Boolean,
-    micGranted: Boolean,
-    micServerActive: Boolean,
+    audioState: LinxAudioState,
+    audioTestRunning: Boolean,
+    audioTestResult: String,
     shizukuInstalled: Boolean,
     shizukuAuthorized: Boolean,
     rishReady: Boolean,
-    audioActive: Boolean,
     installStatusText: String,
     isInstallingBundle: Boolean,
     trackpadSensitivity: Float,
@@ -194,6 +195,38 @@ fun DiagnosticsScreen(
             )
         }
 
+        SettingsGroup(title = "Audio & Microphone") {
+            InfoRow(
+                label = "Speaker",
+                value = if (audioState.speakerReady) "Ready" else "Unavailable",
+                healthy = audioState.speakerReady
+            )
+            InfoRow(
+                label = "Microphone",
+                value = when {
+                    audioState.microphoneReady -> "Ready when an app records"
+                    audioState.microphoneAllowed -> "Unavailable"
+                    else -> "Permission needed"
+                },
+                healthy = audioState.microphoneReady
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onSetupMicrophone,
+                enabled = !audioTestRunning,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (audioState.microphoneAllowed) "Test microphone and speaker" else "Allow microphone")
+            }
+            val testMessage = when {
+                audioTestRunning -> "Speak now. Linx will play the recording through the speaker."
+                audioTestResult.isNotEmpty() -> audioTestResult
+                audioState.microphoneReady -> "Linux apps use the Android microphone and speaker through ALSA."
+                else -> "Allow microphone access once to make it available to Linux apps."
+            }
+            Text(testMessage, color = LinxColors.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+        }
+
         // Storage & Shizuku Integrations
         SettingsGroup(title = "Access & Shizuku") {
             InfoRow(
@@ -211,31 +244,6 @@ fun DiagnosticsScreen(
                 Text(
                     text = if (storageGranted) "Refresh ~/storage Symlinks" else "Grant Storage Access (/sdcard)",
                     color = if (storageGranted) LinxColors.TextPrimary else LinxColors.Accent,
-                    fontSize = 13.sp
-                )
-            }
-
-            HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 12.dp))
-
-            InfoRow(
-                label = "Microphone",
-                value = when {
-                    micGranted && micServerActive -> "Active (AAudio Mic)"
-                    micGranted -> "Granted · Standby"
-                    else -> "Permission needed"
-                },
-                healthy = micGranted && micServerActive
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = onSetupMicrophone,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.8.dp, if (micGranted) LinxColors.Border else LinxColors.Accent),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = if (micGranted) "Test Mic Loopback (linx mic-test)" else "Grant Microphone Access",
-                    color = if (micGranted) LinxColors.TextPrimary else LinxColors.Accent,
                     fontSize = 13.sp
                 )
             }
@@ -352,17 +360,6 @@ fun DiagnosticsScreen(
                 probe?.vulkanAvailable == true
             )
             HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-            InfoRow(
-                "Audio & Mic",
-                when {
-                    audioActive && micGranted && micServerActive -> "Speaker + Mic Ready"
-                    audioActive -> "Speaker Ready · Grant Mic"
-                    else -> "Standby"
-                },
-                audioActive && micGranted
-            )
-            HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-
             Spacer(modifier = Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(

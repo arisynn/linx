@@ -3,7 +3,6 @@ package dev.linx.app.runtime
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import dev.linx.app.nativebridge.LinxAudioBridge
 import dev.linx.app.nativebridge.LinxPtySession
 import dev.linx.app.terminal.Vt100GridTerminal
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,12 +59,8 @@ object LinxSessionManager {
 
     @Synchronized
     fun ensureStarted(context: Context, env: LinxEnvironment) {
-        val audioSock = File(env.tmpDir, "linx_audio.sock").absolutePath
-        val micSock = File(env.tmpDir, "linx_mic.sock").absolutePath
-        LinxAudioBridge.nativeStartAudioServer(audioSock)
-        LinxAudioBridge.nativeStartMicServer(micSock)
-
         if (ptySession?.isRunning == true) {
+            LinxAudioSession.ensureStarted(context, env)
             return
         }
         startOrRestartShell(context, env)
@@ -73,6 +68,7 @@ object LinxSessionManager {
 
     @Synchronized
     fun startOrRestartShell(context: Context, env: LinxEnvironment) {
+        LinxAudioSession.ensureStarted(context, env)
         ptySession?.stop()
         terminalGrid.reset()
         val rootfsReady = env.isRootfsInstalled()
@@ -111,9 +107,6 @@ object LinxSessionManager {
         _shellRunning.value = started
         _terminalSnap.value = terminalGrid.snapshot()
 
-        if (started) {
-            runCatching { LinxSessionService.start(context.applicationContext) }
-        }
     }
 
     fun writeInput(text: String) {
@@ -156,8 +149,7 @@ object LinxSessionManager {
         ptySession?.stop()
         ptySession = null
         _shellRunning.value = false
-        LinxAudioBridge.nativeStopAudioServer()
-        LinxAudioBridge.nativeStopMicServer()
+        LinxAudioSession.stop()
         runCatching { LinxSessionService.stop(context.applicationContext) }
     }
 }

@@ -25,6 +25,7 @@ MIRRORS = [
 BASE_PACKAGES = [
     "filesystem",
     "glibc",
+    "alsa-lib",
     "gcc-libs",
     "bash",
     "readline",

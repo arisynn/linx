@@ -33,7 +33,7 @@ export XAUTHORITY="${XAUTHORITY:-$HOME_BASE/tmp/linx_x11_authority}"
 mkdir -p "$FB_DIR" /tmp/.X11-unix /var/lib/xkb
 chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 exec 9>"$HOME_BASE/tmp/linx_x11.lock"
-flock -x 9
+linx-wm --lock-fd 9
 
 active_pid() {
     local pid command
@@ -90,7 +90,8 @@ if [[ ! -s "$XAUTHORITY" ]]; then
     # X11 Authorization files are binary. A local cookie protects the abstract
     # X11 socket as well as the one in Linx's private filesystem.
     touch "$XAUTHORITY"
-    cookie=$(mcookie)
+    cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')
+    [[ "${#cookie}" == 32 ]]
     xauth -q -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$cookie"
 fi
 

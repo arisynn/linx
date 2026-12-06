@@ -42,10 +42,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import dev.linx.app.nativebridge.HardwareProbeReport
-import dev.linx.app.nativebridge.LinxAudioBridge
 import dev.linx.app.nativebridge.LinxProbeBridge
 import dev.linx.app.runtime.InstallResult
 import dev.linx.app.runtime.LinxAppEntry
+import dev.linx.app.runtime.LinxAudioSession
 import dev.linx.app.runtime.LinxEnvironment
 import dev.linx.app.runtime.LinxSessionManager
 import dev.linx.app.runtime.PerformanceProfile
@@ -114,12 +114,12 @@ class MainActivity : ComponentActivity() {
                 var rootfsInstalled by remember { mutableStateOf(linxEnv.isRootfsInstalled()) }
                 var displayInstalled by remember { mutableStateOf(linxEnv.isX11Installed()) }
                 var storageGranted by remember { mutableStateOf(linxEnv.hasAllFilesAccess()) }
-                var micGranted by remember { mutableStateOf(linxEnv.hasMicrophoneAccess()) }
+                val audioState by LinxAudioSession.state.collectAsState()
+                var audioTestRunning by remember { mutableStateOf(false) }
+                var audioTestResult by remember { mutableStateOf("") }
                 var shizukuInstalled by remember { mutableStateOf(linxEnv.isShizukuInstalled()) }
                 var shizukuAuthorized by remember { mutableStateOf(checkShizukuAuthorized()) }
                 var rishReady by remember { mutableStateOf(linxEnv.isRishReady()) }
-                var audioActive by remember { mutableStateOf(LinxAudioBridge.nativeIsRunning()) }
-                var micServerActive by remember { mutableStateOf(LinxAudioBridge.nativeIsMicRunning()) }
                 var installStatusText by remember { mutableStateOf("") }
                 var isInstallingBundle by remember { mutableStateOf(false) }
 
@@ -152,21 +152,28 @@ class MainActivity : ComponentActivity() {
                 val micPermLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission()
                 ) { granted ->
-                    micGranted = granted || linxEnv.hasMicrophoneAccess()
-                    if (micGranted) {
-                        val micSock = File(linxEnv.tmpDir, "linx_mic.sock").absolutePath
-                        LinxAudioBridge.nativeStartMicServer(micSock)
-                        micServerActive = LinxAudioBridge.nativeIsMicRunning()
-                    }
+                    LinxAudioSession.ensureStarted(applicationContext, linxEnv)
+                    if (!granted) audioTestResult = "Allow microphone access for Linx in Android Settings."
                 }
 
-                fun requestMicrophoneOrTest() {
+                fun configureOrTestAudio() {
+                    if (audioTestRunning) return
+                    audioTestResult = ""
                     if (!linxEnv.hasMicrophoneAccess()) {
                         micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    } else {
-                        micGranted = true
-                        selectedTab = 1
-                        LinxSessionManager.writeInput("linx mic-test\r")
+                        return
+                    }
+                    LinxAudioSession.ensureStarted(applicationContext, linxEnv)
+                    audioTestRunning = true
+                    scope.launch {
+                        try {
+                            audioTestResult = withContext(Dispatchers.IO) {
+                                runCatching { LinxAudioSession.testLoopback(linxEnv) }
+                                    .getOrDefault("Could not complete the Linux audio test.")
+                            }
+                        } finally {
+                            audioTestRunning = false
+                        }
                     }
                 }
 
@@ -232,12 +239,10 @@ class MainActivity : ComponentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
                             storageGranted = linxEnv.hasAllFilesAccess()
-                            micGranted = linxEnv.hasMicrophoneAccess()
+                            LinxAudioSession.ensureStarted(applicationContext, linxEnv)
                             shizukuInstalled = linxEnv.isShizukuInstalled()
                             shizukuAuthorized = checkShizukuAuthorized()
                             rishReady = linxEnv.isRishReady()
-                            audioActive = LinxAudioBridge.nativeIsRunning()
-                            micServerActive = LinxAudioBridge.nativeIsMicRunning()
                             rootfsInstalled = linxEnv.isRootfsInstalled()
                             displayInstalled = linxEnv.isX11Installed()
                             apps = linxEnv.discoverApps()
@@ -258,11 +263,8 @@ class MainActivity : ComponentActivity() {
                         rootfsInstalled = linxEnv.isRootfsInstalled()
                         displayInstalled = linxEnv.isX11Installed()
                         storageGranted = linxEnv.hasAllFilesAccess()
-                        micGranted = linxEnv.hasMicrophoneAccess()
                         shizukuInstalled = linxEnv.isShizukuInstalled()
                         rishReady = linxEnv.isRishReady()
-                        audioActive = LinxAudioBridge.nativeIsRunning()
-                        micServerActive = LinxAudioBridge.nativeIsMicRunning()
                         apps = linxEnv.discoverApps()
                     }
                 }
@@ -485,12 +487,12 @@ class MainActivity : ComponentActivity() {
                                 resolvedResolution = "${resolvedW}×${resolvedH}",
                                 rootfsInstalled = rootfsInstalled,
                                 storageGranted = storageGranted,
-                                micGranted = micGranted,
-                                micServerActive = micServerActive,
+                                audioState = audioState,
+                                audioTestRunning = audioTestRunning,
+                                audioTestResult = audioTestResult,
                                 shizukuInstalled = shizukuInstalled,
                                 shizukuAuthorized = shizukuAuthorized,
                                 rishReady = rishReady,
-                                audioActive = audioActive,
                                 installStatusText = installStatusText,
                                 isInstallingBundle = isInstallingBundle,
                                 trackpadSensitivity = sensitivity,
@@ -500,7 +502,7 @@ class MainActivity : ComponentActivity() {
                                     prefs.edit().putString("profile", it.name).apply()
                                 },
                                 onSetupStorage = { requestStorageAccess() },
-                                onSetupMicrophone = { requestMicrophoneOrTest() },
+                                onSetupMicrophone = { configureOrTestAudio() },
                                 onConnectShizuku = { openShizukuOrConnectRish() },
                                 onOpenShizukuApp = { openShizukuApp() },
                                 onImportBundle = { bundlePicker.launch(arrayOf("*/*")) },

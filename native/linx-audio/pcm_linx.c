@@ -3,6 +3,7 @@
 #include <alsa/pcm_external.h>
 #include <errno.h>
 #include <poll.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,8 +22,8 @@
  * - SND_PCM_STREAM_PLAYBACK -> $LINX_AUDIO_SOCK (Android AAudio OUTPUT 48kHz S16_LE stereo)
  * - SND_PCM_STREAM_CAPTURE  -> $LINX_MIC_SOCK   (Android AAudio INPUT  48kHz S16_LE mono/stereo)
  *
- * Uses mmap_rw = 1 so both RW_INTERLEAVED and MMAP_INTERLEAVED (plug, cubeb_alsa, OpenAL, arecord)
- * work seamlessly with timerfd-driven poll_fd/poll_revents.
+ * Both interleaved read/write and explicit mmap use the transfer callback.
+ * A timerfd paces ALSA polling without depending on the Android audio device format.
  */
 
 typedef struct {
@@ -84,14 +85,13 @@ static int linx_connect(linx_pcm_t* ctx) {
     }
 
     int buf_sz = 32768;
+    struct timeval timeout = {.tv_sec = 1};
     if (ctx->stream == SND_PCM_STREAM_PLAYBACK) {
         setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof(buf_sz));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     } else {
         setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
-        struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = 250000;  // 250ms read timeout so missing mic permission never freezes apps
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     }
 
     ctx->fd = fd;
@@ -132,9 +132,8 @@ static uint64_t compute_hw_frames(linx_pcm_t* ctx) {
 
 static int linx_start(snd_pcm_ioplug_t* io) {
     linx_pcm_t* ctx = (linx_pcm_t*)io->private_data;
-    if (ctx->fd < 0) {
-        (void)linx_connect(ctx);
-    }
+    int err = linx_connect(ctx);
+    if (err < 0) return err;
     ctx->started = 1;
     ctx->start_ns = now_monotonic_ns();
     arm_timer(ctx->timer_fd, 1);
@@ -149,12 +148,10 @@ static int linx_stop(snd_pcm_ioplug_t* io) {
 
 static int linx_prepare(snd_pcm_ioplug_t* io) {
     linx_pcm_t* ctx = (linx_pcm_t*)io->private_data;
+    linx_disconnect(ctx);
     ctx->transferred_frames = 0;
     ctx->start_ns = now_monotonic_ns();
-    if (ctx->fd < 0) {
-        (void)linx_connect(ctx);
-    }
-    arm_timer(ctx->timer_fd, 1);
+    if (ctx->stream == SND_PCM_STREAM_PLAYBACK) arm_timer(ctx->timer_fd, 1);
     return 0;
 }
 
@@ -192,7 +189,8 @@ static int linx_poll_revents(
         (void)ignored;
     }
 
-    if (io->state == SND_PCM_STATE_PREPARED || io->state == SND_PCM_STATE_RUNNING) {
+    if (io->state == SND_PCM_STATE_PREPARED || io->state == SND_PCM_STATE_RUNNING ||
+        io->state == SND_PCM_STATE_DRAINING) {
         uint64_t hw = compute_hw_frames(ctx);
         if (ctx->stream == SND_PCM_STREAM_PLAYBACK) {
             uint64_t buffered = (ctx->transferred_frames > hw) ? (ctx->transferred_frames - hw) : 0;
@@ -212,23 +210,20 @@ static int linx_poll_revents(
     return 0;
 }
 
-static int send_all_bytes(linx_pcm_t* ctx, const uint8_t* ptr, size_t total_bytes) {
-    size_t sent_total = 0;
-    while (sent_total < total_bytes) {
-        ssize_t n = send(ctx->fd, ptr + sent_total, total_bytes - sent_total, MSG_NOSIGNAL);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            if (ctx->debug) {
-                fprintf(stderr, "[pcm_linx] send failed: %s\n", strerror(errno));
-            }
+static int transfer_bytes(linx_pcm_t* ctx, uint8_t* bytes, size_t length, bool capture) {
+    size_t offset = 0;
+    while (offset < length) {
+        ssize_t n = capture ? recv(ctx->fd, bytes + offset, length - offset, 0)
+                            : send(ctx->fd, bytes + offset, length - offset, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            int err = n == 0 ? EPIPE : errno;
+            if (ctx->debug) fprintf(stderr, "[pcm_linx] %s stream failed: %s\n",
+                                    capture ? "capture" : "playback", strerror(err));
             linx_disconnect(ctx);
-            return -1;
+            return -err;
         }
-        if (n == 0) {
-            linx_disconnect(ctx);
-            return -1;
-        }
-        sent_total += (size_t)n;
+        offset += (size_t)n;
     }
     return 0;
 }
@@ -240,37 +235,27 @@ static snd_pcm_sframes_t linx_transfer_playback(
     snd_pcm_uframes_t size) {
     const unsigned int ch = ctx->io.channels ? ctx->io.channels : 2;
     const size_t in_frame_bytes = (size_t)ch * 2;
-    const uint8_t* ptr = (const uint8_t*)areas[0].addr + (areas[0].first / 8) + offset * in_frame_bytes;
+    uint8_t* ptr = (uint8_t*)areas[0].addr + (areas[0].first / 8) + offset * in_frame_bytes;
 
-    if (ctx->fd >= 0) {
-        if (ch == 2) {
-            (void)send_all_bytes(ctx, ptr, (size_t)size * 4);
-        } else {
-            // Upmix mono -> stereo for Android AAudio 2ch playback stream
-            int16_t stereo_chunk[512 * 2];
-            const int16_t* mono_in = (const int16_t*)ptr;
-            snd_pcm_uframes_t done = 0;
-            while (done < size) {
-                snd_pcm_uframes_t n = size - done;
-                if (n > 512) n = 512;
-                for (snd_pcm_uframes_t i = 0; i < n; ++i) {
-                    int16_t s = mono_in[done + i];
-                    stereo_chunk[i * 2] = s;
-                    stereo_chunk[i * 2 + 1] = s;
-                }
-                if (send_all_bytes(ctx, (const uint8_t*)stereo_chunk, (size_t)n * 4) < 0) {
-                    break;
-                }
-                done += n;
+    if (ch == 2) {
+        int err = transfer_bytes(ctx, ptr, (size_t)size * 4, false);
+        if (err < 0) return err;
+    } else {
+        int16_t stereo_chunk[512 * 2];
+        const int16_t* mono_in = (const int16_t*)ptr;
+        snd_pcm_uframes_t done = 0;
+        while (done < size) {
+            snd_pcm_uframes_t n = size - done;
+            if (n > 512) n = 512;
+            for (snd_pcm_uframes_t i = 0; i < n; ++i) {
+                stereo_chunk[i * 2] = stereo_chunk[i * 2 + 1] = mono_in[done + i];
             }
+            int err = transfer_bytes(ctx, (uint8_t*)stereo_chunk, (size_t)n * 4, false);
+            if (err < 0) return err;
+            done += n;
         }
     }
 
-    if (!ctx->started) {
-        ctx->started = 1;
-        ctx->start_ns = now_monotonic_ns();
-        arm_timer(ctx->timer_fd, 1);
-    }
     ctx->transferred_frames += (uint64_t)size;
     return (snd_pcm_sframes_t)size;
 }
@@ -284,55 +269,23 @@ static snd_pcm_sframes_t linx_transfer_capture(
     const size_t out_frame_bytes = (size_t)ch * 2;
     uint8_t* dst = (uint8_t*)areas[0].addr + (areas[0].first / 8) + offset * out_frame_bytes;
 
-    if (!ctx->started) {
-        ctx->started = 1;
-        ctx->start_ns = now_monotonic_ns();
-        arm_timer(ctx->timer_fd, 1);
-    }
-
-    // Wire protocol on linx_mic.sock is 48kHz S16_LE 1ch mono (2 bytes/frame)
-    int16_t mono_chunk[512];
-    snd_pcm_uframes_t done = 0;
-    while (done < size) {
-        snd_pcm_uframes_t n = size - done;
-        if (n > 512) n = 512;
-        size_t need_bytes = (size_t)n * 2;
-        uint8_t* raw_dst = (ch == 1) ? (dst + done * 2) : (uint8_t*)mono_chunk;
-        size_t got = 0;
-
-        if (ctx->fd >= 0) {
-            while (got < need_bytes) {
-                ssize_t r = recv(ctx->fd, raw_dst + got, need_bytes - got, 0);
-                if (r < 0) {
-                    if (errno == EINTR) continue;
-                    if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                        break;
-                    }
-                    if (ctx->debug) {
-                        fprintf(stderr, "[pcm_linx] mic recv failed: %s\n", strerror(errno));
-                    }
-                    linx_disconnect(ctx);
-                    break;
-                }
-                if (r == 0) {
-                    linx_disconnect(ctx);
-                    break;
-                }
-                got += (size_t)r;
-            }
-        }
-        if (got < need_bytes) {
-            memset(raw_dst + got, 0, need_bytes - got);
-        }
-        if (ch == 2) {
+    if (ch == 1) {
+        int err = transfer_bytes(ctx, dst, (size_t)size * 2, true);
+        if (err < 0) return err;
+    } else {
+        int16_t mono_chunk[512];
+        snd_pcm_uframes_t done = 0;
+        while (done < size) {
+            snd_pcm_uframes_t n = size - done;
+            if (n > 512) n = 512;
+            int err = transfer_bytes(ctx, (uint8_t*)mono_chunk, (size_t)n * 2, true);
+            if (err < 0) return err;
             int16_t* stereo_out = (int16_t*)(dst + done * 4);
             for (snd_pcm_uframes_t i = 0; i < n; ++i) {
-                int16_t s = mono_chunk[i];
-                stereo_out[i * 2] = s;
-                stereo_out[i * 2 + 1] = s;
+                stereo_out[i * 2] = stereo_out[i * 2 + 1] = mono_chunk[i];
             }
+            done += n;
         }
-        done += n;
     }
 
     ctx->transferred_frames += (uint64_t)size;
@@ -347,14 +300,12 @@ static snd_pcm_sframes_t linx_transfer(
     linx_pcm_t* ctx = (linx_pcm_t*)io->private_data;
     if (!areas || size == 0) return 0;
 
-    if (ctx->fd < 0) {
-        (void)linx_connect(ctx);
-    }
-
     if (ctx->stream == SND_PCM_STREAM_CAPTURE) {
+        if (ctx->fd < 0 || !ctx->started) return -EPIPE;
         return linx_transfer_capture(ctx, areas, offset, size);
     }
-    return linx_transfer_playback(ctx, areas, offset, size);
+    int err = linx_connect(ctx);
+    return err < 0 ? err : linx_transfer_playback(ctx, areas, offset, size);
 }
 
 static int linx_close(snd_pcm_ioplug_t* io) {
@@ -393,6 +344,11 @@ SND_PCM_PLUGIN_DEFINE_FUNC(linx) {
     ctx->stream = stream;
     ctx->fd = -1;
     ctx->timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    if (ctx->timer_fd < 0) {
+        int err = errno;
+        free(ctx);
+        return -err;
+    }
     ctx->debug = (getenv("LINX_AUDIO_DEBUG") != NULL);
 
     if (stream == SND_PCM_STREAM_CAPTURE) {
@@ -427,8 +383,8 @@ SND_PCM_PLUGIN_DEFINE_FUNC(linx) {
     ctx->io.private_data = ctx;
     ctx->io.poll_fd = ctx->timer_fd;
     ctx->io.poll_events = POLLIN;
-    // CRITICAL: mmap_rw = 1 tells alsa-lib to back MMAP_INTERLEAVED with an internal buffer & invoke transfer()
-    ctx->io.mmap_rw = 1;
+    // With pseudo-mmap enabled, alsa-lib skips transfer() for RW_INTERLEAVED.
+    ctx->io.mmap_rw = 0;
 
     int err = snd_pcm_ioplug_create(&ctx->io, name, stream, mode);
     if (err < 0) {

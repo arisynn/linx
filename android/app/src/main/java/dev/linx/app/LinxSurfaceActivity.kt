@@ -54,8 +54,8 @@ import dev.linx.app.input.LinxTrackpadController
 import dev.linx.app.input.MouseButton
 import dev.linx.app.input.PointerEventOut
 import dev.linx.app.input.TouchPoint
-import dev.linx.app.nativebridge.LinxAudioBridge
 import dev.linx.app.nativebridge.LinxSurfaceBridge as X11
+import dev.linx.app.runtime.LinxAudioSession
 import dev.linx.app.runtime.LinxEnvironment
 import dev.linx.app.runtime.LinxSessionManager
 import dev.linx.app.terminal.TerminalInputView
@@ -95,8 +95,6 @@ class LinxSurfaceActivity : ComponentActivity() {
         env = LinxEnvironment(applicationContext).apply { syncBundledAssets() }
         socketPath = File(env.tmpDir, "linx_input.sock").absolutePath
         LinxSessionManager.ensureStarted(applicationContext, env)
-        LinxAudioBridge.nativeStartAudioServer(File(env.tmpDir, "linx_audio.sock").absolutePath)
-        LinxAudioBridge.nativeStartMicServer(File(env.tmpDir, "linx_mic.sock").absolutePath)
         request = readRequest(intent)
         launchDesktop(command = if (savedInstanceState == null) request.command else "")
         val prefs = getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
@@ -138,6 +136,7 @@ class LinxSurfaceActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        LinxAudioSession.ensureStarted(applicationContext, env)
         enterImmersiveMode()
     }
 
