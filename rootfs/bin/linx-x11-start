@@ -120,7 +120,11 @@ if [[ ! -f "$FB_DIR/Xvfb_screen0" || ! -S /tmp/.X11-unix/X0 ]]; then
     exit 1
 fi
 
-linx-wm "$W" "$H" 9>&- >/tmp/linx_wm.log 2>&1 &
+if [[ "${LINX_WM:-linx-wm}" == "none" || "${LINX_WM:-linx-wm}" == "input-only" ]]; then
+    linx-wm --input-only "$W" "$H" 9>&- >/tmp/linx_wm.log 2>&1 &
+else
+    linx-wm "$W" "$H" 9>&- >/tmp/linx_wm.log 2>&1 &
+fi
 WM_PID=$!
 echo "$WM_PID" > /tmp/linx_wm.pid
 for (( attempt=0; attempt<60; attempt++ )); do

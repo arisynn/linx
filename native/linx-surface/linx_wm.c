@@ -61,6 +61,7 @@ static xcb_window_t g_split_a = XCB_NONE;
 static xcb_window_t g_split_b = XCB_NONE;
 static int32_t g_last_ptr_x = 0;
 static int32_t g_last_ptr_y = 0;
+static int g_input_only = 0;
 
 static xcb_connection_t* g_conn = NULL;
 static xcb_screen_t* g_screen = NULL;
@@ -621,7 +622,7 @@ static void handle_input_packet(const struct linx_input_packet* pkt) {
             break;
         }
         case LINX_IN_BTN_DOWN:
-            desktop_dismiss_outside(g_last_ptr_x, g_last_ptr_y);
+            if (!g_input_only) desktop_dismiss_outside(g_last_ptr_x, g_last_ptr_y);
             xcb_test_fake_input(g_conn, XCB_BUTTON_PRESS, (uint8_t)pkt->a, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
             xcb_flush(g_conn);
             break;
@@ -630,11 +631,11 @@ static void handle_input_packet(const struct linx_input_packet* pkt) {
             xcb_flush(g_conn);
             break;
         case LINX_IN_CLICK: {
-            desktop_dismiss_outside(g_last_ptr_x, g_last_ptr_y);
+            if (!g_input_only) desktop_dismiss_outside(g_last_ptr_x, g_last_ptr_y);
             // Inside Linx Terminal (xterm), wrap Right-Click (Btn3) with Shift so xterm ALWAYS pastes
             // from X11 CLIPBOARD even when TUI apps like agy/vim enable X11 mouse reporting!
             int term_rclick = 0;
-            if (pkt->a == 3 && !g_show_home && g_active_win != XCB_NONE &&
+            if (!g_input_only && pkt->a == 3 && !g_show_home && g_active_win != XCB_NONE &&
                 (uint32_t)g_last_ptr_y + LINX_PANEL_HEIGHT < g_vp_h) {
                 managed_win_t* aw = find_window(g_active_win);
                 if (aw && (strstr(aw->title, "Linx Terminal") != NULL || strstr(aw->title, "xterm") != NULL)) {
@@ -656,42 +657,53 @@ static void handle_input_packet(const struct linx_input_packet* pkt) {
             break;
         }
         case LINX_IN_KEYSYM:
-            if ((uint32_t)pkt->a == 0xff1bu && desktop_close_menu()) break;
+            if (!g_input_only && (uint32_t)pkt->a == 0xff1bu && desktop_close_menu()) break;
             inject_keysym((uint32_t)pkt->a, (uint32_t)pkt->b);
             break;
         case LINX_IN_FOCUS_WINDOW:
+            if (g_input_only) break;
             release_all_mouse_buttons();
             if (pkt->a > 0 && is_registered_window((xcb_window_t)pkt->a))
                 focus_and_maximize((xcb_window_t)pkt->a, 1);
             break;
         case LINX_IN_CLOSE_WINDOW:
+            if (g_input_only) break;
             if (pkt->a > 0) {
                 send_close_window((xcb_window_t)pkt->a);
             }
             break;
         case LINX_IN_SET_VIEWPORT:
-            set_live_viewport(pkt->a, pkt->b);
+            if (g_input_only) {
+                if (pkt->a >= 320 && pkt->b >= 320) {
+                    g_vp_w = (uint32_t)pkt->a;
+                    g_vp_h = (uint32_t)pkt->b;
+                }
+            } else {
+                set_live_viewport(pkt->a, pkt->b);
+            }
             break;
         case LINX_IN_SET_LAYOUT:
+            if (g_input_only) break;
             release_all_mouse_buttons();
             set_layout(pkt->a, pkt->b);
             break;
         case LINX_IN_THEME:
-            desktop_set_theme(pkt->a != 0);
+            if (!g_input_only) desktop_set_theme(pkt->a != 0);
             break;
         case LINX_IN_DESKTOP:
-            show_desktop(!g_show_home);
+            if (!g_input_only) show_desktop(!g_show_home);
             break;
         case LINX_IN_MENU:
-            desktop_menu();
+            if (!g_input_only) desktop_menu();
             break;
         case LINX_IN_RELEASE:
             release_all_mouse_buttons();
             break;
         case LINX_IN_DESKTOP_SETTINGS:
-            desktop_settings();
+            if (!g_input_only) desktop_settings();
             break;
         case LINX_IN_BROWSER: {
+            if (g_input_only) break;
             xcb_window_t browser = desktop_browser_window();
             if (browser != XCB_NONE) focus_and_maximize(browser, 1);
             break;
@@ -812,12 +824,15 @@ static uint16_t constrain_transient(xcb_window_t window, uint32_t values[4], uin
 
 static void handle_xcb_event(xcb_generic_event_t* ev) {
     if (linx_cursor_event(ev)) return;
-    desktop_input_t input = {0};
-    if (desktop_event(ev, &input)) {
-        handle_desktop_input(input);
-        return;
+    if (!g_input_only) {
+        desktop_input_t input = {0};
+        if (desktop_event(ev, &input)) {
+            handle_desktop_input(input);
+            return;
+        }
     }
     uint8_t type = ev->response_type & ~0x80;
+    if (g_input_only && type != XCB_SELECTION_REQUEST && type != XCB_MAPPING_NOTIFY) return;
     switch (type) {
         case XCB_KEY_PRESS:
             shortcut((xcb_key_press_event_t *)ev);
@@ -1117,38 +1132,57 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    int arg_off = 1;
+    if (argc >= 2 && strcmp(argv[1], "--input-only") == 0) {
+        g_input_only = 1;
+        arg_off = 2;
+    }
     g_screen = xcb_setup_roots_iterator(xcb_get_setup(g_conn)).data;
     g_vp_w = g_screen->width_in_pixels;
     g_vp_h = g_screen->height_in_pixels;
-    if (argc >= 3) {
-        int aw = atoi(argv[1]);
-        int ah = atoi(argv[2]);
+    if (argc >= arg_off + 2) {
+        int aw = atoi(argv[arg_off]);
+        int ah = atoi(argv[arg_off + 1]);
         if (aw >= 320 && (uint32_t)aw <= g_screen->width_in_pixels) g_vp_w = (uint32_t)aw;
         if (ah >= 320 && (uint32_t)ah <= g_screen->height_in_pixels) g_vp_h = (uint32_t)ah;
     }
 
     g_keysyms = xcb_key_symbols_alloc(g_conn);
 
-    uint32_t root_vals[2] = {
-        0x0D131Fu,
-        XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY
-    };
-    xcb_void_cookie_t root_cookie = xcb_change_window_attributes_checked(
-        g_conn, g_screen->root, XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, root_vals);
-    xcb_generic_error_t *error = xcb_request_check(g_conn, root_cookie);
-    if (error) {
-        fprintf(stderr, "[linx-wm] Cannot manage X11 root (X error %u)\n", error->error_code);
-        free(error);
-        xcb_disconnect(g_conn);
-        return 1;
+    if (g_input_only) {
+        g_atom_utf8_string = intern_atom("UTF8_STRING");
+        g_atom_clipboard   = intern_atom("CLIPBOARD");
+        g_atom_targets     = intern_atom("TARGETS");
+        g_atom_text        = intern_atom("TEXT");
+        g_wm_check_win     = xcb_generate_id(g_conn);
+        xcb_create_window(
+            g_conn, XCB_COPY_FROM_PARENT, g_wm_check_win, g_screen->root,
+            -100, -100, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY,
+            XCB_COPY_FROM_PARENT, 0, NULL);
+        linx_cursor_init(g_conn, g_screen, linx_home);
+        xcb_flush(g_conn);
+    } else {
+        uint32_t root_vals[2] = {
+            0x0D131Fu,
+            XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY
+        };
+        xcb_void_cookie_t root_cookie = xcb_change_window_attributes_checked(
+            g_conn, g_screen->root, XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, root_vals);
+        xcb_generic_error_t *error = xcb_request_check(g_conn, root_cookie);
+        if (error) {
+            fprintf(stderr, "[linx-wm] Cannot manage X11 root (X error %u)\n", error->error_code);
+            free(error);
+            xcb_disconnect(g_conn);
+            return 1;
+        }
+        desktop_init(g_conn, g_screen, linx_home);
+        linx_cursor_init(g_conn, g_screen, linx_home);
+        grab_shortcuts();
+        init_ewmh();
+        xcb_clear_area(g_conn, 0, g_screen->root, 0, 0, g_screen->width_in_pixels, g_screen->height_in_pixels);
+        adopt_existing_windows();
+        xcb_flush(g_conn);
     }
-    desktop_init(g_conn, g_screen, linx_home);
-    linx_cursor_init(g_conn, g_screen, linx_home);
-    grab_shortcuts();
-    init_ewmh();
-    xcb_clear_area(g_conn, 0, g_screen->root, 0, 0, g_screen->width_in_pixels, g_screen->height_in_pixels);
-    adopt_existing_windows();
-    xcb_flush(g_conn);
 
     unlink(sock_path);
     int in_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -1164,9 +1198,12 @@ int main(int argc, char** argv) {
         }
     }
 
-    write_windows_manifest();
-    desktop_paint();
-    fprintf(stderr, "[linx-wm] Ready canvas=%ux%u vp=%ux%u | windows=%d | sock=%s\n",
+    if (!g_input_only) {
+        write_windows_manifest();
+        desktop_paint();
+    }
+    fprintf(stderr, "[linx-wm] Ready mode=%s canvas=%ux%u vp=%ux%u | windows=%d | sock=%s\n",
+            g_input_only ? "input-only" : "wm",
             g_screen->width_in_pixels, g_screen->height_in_pixels, g_vp_w, g_vp_h, g_window_count, sock_path);
 
     int xcb_fd = xcb_get_file_descriptor(g_conn);
@@ -1196,7 +1233,7 @@ int main(int argc, char** argv) {
             }
         }
         if (ret == 0) linx_cursor_sync_position();
-        desktop_paint();
+        if (!g_input_only) desktop_paint();
     }
 
     linx_cursor_close();

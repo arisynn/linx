@@ -14,7 +14,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,9 +24,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -213,11 +214,11 @@ fun TerminalScreen(
         }
     }
 
-    // Auto-scroll back to bottom when new output arrives and user is already near bottom
+    // Auto-scroll back to bottom when new output arrives and user is already near bottom (paused during copy selection)
     LaunchedEffect(snapshot.revision) {
         if (snapshot.inAltScreen) {
             scrollOffsetLines = 0f
-        } else if (scrollOffsetLines < 2f) {
+        } else if (!selActive && scrollOffsetLines < 2f) {
             scrollOffsetLines = 0f
         }
     }
@@ -280,18 +281,22 @@ fun TerminalScreen(
         }
     }
 
-    fun getVisibleRowCells(y: Int): Array<Vt100GridTerminal.Cell>? {
-        val sbSize = if (snapshot.inAltScreen) 0 else snapshot.scrollback.size
+    fun scrollbackSize(): Int = if (snapshot.inAltScreen) 0 else snapshot.scrollback.size
+
+    fun totalVirtualRows(): Int = scrollbackSize() + snapshot.rows
+
+    fun currentTopVirtualRow(): Int {
+        val sbSize = scrollbackSize()
         val scrollBack = scrollOffsetLines.toInt().coerceIn(0, sbSize)
-        return if (scrollBack > 0) {
-            val virtualIdx = sbSize - scrollBack + y
-            if (virtualIdx < sbSize) {
-                snapshot.scrollback.getOrNull(virtualIdx)
-            } else {
-                snapshot.grid.getOrNull(virtualIdx - sbSize)
-            }
+        return sbSize - scrollBack
+    }
+
+    fun getVirtualRowCells(virtualRow: Int): Array<Vt100GridTerminal.Cell>? {
+        val sbSize = scrollbackSize()
+        return if (virtualRow < sbSize) {
+            snapshot.scrollback.getOrNull(virtualRow)
         } else {
-            snapshot.grid.getOrNull(y)
+            snapshot.grid.getOrNull(virtualRow - sbSize)
         }
     }
 
@@ -303,37 +308,47 @@ fun TerminalScreen(
 
     fun extractSelectedText(): String {
         val (start, end) = normalizedSelection()
+        val maxVirtual = (totalVirtualRows() - 1).coerceAtLeast(0)
+        val r0 = start.first.coerceIn(0, maxVirtual)
+        val r1 = end.first.coerceIn(0, maxVirtual)
         val sb = StringBuilder()
-        for (r in start.first..end.first) {
-            val row = getVisibleRowCells(r) ?: continue
-            val c0 = if (r == start.first) start.second.coerceIn(0, row.size - 1) else 0
-            val c1 = if (r == end.first) end.second.coerceIn(0, row.size - 1) else (row.size - 1)
+        for (r in r0..r1) {
+            val row = getVirtualRowCells(r) ?: continue
+            val c0 = if (r == r0) start.second.coerceIn(0, row.size - 1) else 0
+            val c1 = if (r == r1) end.second.coerceIn(0, row.size - 1) else (row.size - 1)
             if (c0 <= c1) {
                 val line = StringBuilder()
                 for (c in c0..c1) line.append(row[c].ch)
                 sb.append(line.toString().trimEnd())
             }
-            if (r < end.first) sb.append('\n')
+            if (r < r1) sb.append('\n')
         }
         return sb.toString()
     }
 
-    fun startWordSelectionAt(pos: Offset) {
+    fun startOrExtendSelectionAt(pos: Offset) {
         val padPx = with(density) { 4.dp.toPx() }
-        val r = floor((pos.y - padPx) / cellHeight).toInt().coerceIn(0, (snapshot.rows - 1).coerceAtLeast(0))
+        val viewportR = floor((pos.y - padPx) / cellHeight).toInt().coerceIn(0, (snapshot.rows - 1).coerceAtLeast(0))
         val c = floor((pos.x - padPx) / cellWidth).toInt().coerceIn(0, (snapshot.cols - 1).coerceAtLeast(0))
-        val row = getVisibleRowCells(r)
+        val virtualR = (currentTopVirtualRow() + viewportR).coerceIn(0, (totalVirtualRows() - 1).coerceAtLeast(0))
+        val row = getVirtualRowCells(virtualR)
         var c0 = c
         var c1 = c
         if (row != null && c < row.size && !row[c].ch.isWhitespace()) {
             while (c0 > 0 && !row[c0 - 1].ch.isWhitespace()) c0--
             while (c1 < row.size - 1 && !row[c1 + 1].ch.isWhitespace()) c1++
         }
-        selStartRow = r
-        selStartCol = c0
-        selEndRow = r
-        selEndCol = c1
-        selActive = true
+        if (selActive) {
+            // Long-press again after scrolling extends selection cleanly to this word!
+            selEndRow = virtualR
+            selEndCol = c1
+        } else {
+            selStartRow = virtualR
+            selStartCol = c0
+            selEndRow = virtualR
+            selEndCol = c1
+            selActive = true
+        }
     }
 
     fun copySelectedText() {
@@ -346,9 +361,10 @@ fun TerminalScreen(
     }
 
     fun selectAllVisible() {
-        selStartRow = 0
+        val topV = currentTopVirtualRow()
+        selStartRow = topV
         selStartCol = 0
-        selEndRow = (snapshot.rows - 1).coerceAtLeast(0)
+        selEndRow = (topV + snapshot.rows - 1).coerceIn(0, (totalVirtualRows() - 1).coerceAtLeast(0))
         selEndCol = (snapshot.cols - 1).coerceAtLeast(0)
         selActive = true
     }
@@ -388,102 +404,18 @@ fun TerminalScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(terminalBackground)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .imePadding()
     ) {
-    val currentScrollbackSize by rememberUpdatedState(snapshot.scrollback.size)
-    val currentCellHeight by rememberUpdatedState(cellHeight)
+        val currentScrollbackSize by rememberUpdatedState(snapshot.scrollback.size)
+        val currentCellHeight by rememberUpdatedState(cellHeight)
+        val currentInAltScreen by rememberUpdatedState(snapshot.inAltScreen)
+        val currentFontSizeSp by rememberUpdatedState(fontSizeSp)
 
-    // Slim Minimalist Session Bar (max vertical space for TUIs like agy, vim, htop)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(LinxColors.Surface)
-                .padding(horizontal = 15.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .background(
-                            if (isRunning) LinxColors.Emerald else LinxColors.Rose,
-                            shape = RoundedCornerShape(99.dp)
-                        )
-                )
-                Spacer(modifier = Modifier.width(7.dp))
-                Column {
-                    Text("Linx", color = LinxColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "$shellLabel · ${snapshot.cols}×${snapshot.rows}",
-                        color = LinxColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-                if (keepScreenOn) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "WAKE",
-                        color = LinxColors.Amber,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onOpenDisplay != null) {
-                    IconButton(
-                        onClick = onOpenDisplay,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Rounded.DesktopWindows, "Display", tint = LinxColors.Accent, modifier = Modifier.size(16.dp))
-                    }
-                }
-                if (onOpenAudio != null) {
-                    IconButton(
-                        onClick = onOpenAudio,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            if (audioLoopbackActive) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
-                            "Audio & Mic source",
-                            tint = if (audioLoopbackActive) LinxColors.Accent else LinxColors.TextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = { inputViewRef?.showKeyboard() },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Rounded.Keyboard, "Keyboard", tint = LinxColors.Accent, modifier = Modifier.size(16.dp))
-                }
-                IconButton(
-                    onClick = { performPaste() },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Rounded.ContentPaste, "Paste", tint = LinxColors.TextSecondary, modifier = Modifier.size(15.dp))
-                }
-                if (onOpenSettings != null) {
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(Icons.Rounded.Settings, "Settings", tint = LinxColors.TextSecondary, modifier = Modifier.size(15.dp))
-                    }
-                }
-                IconButton(
-                    onClick = { showMoreSheet = true },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Rounded.MoreHoriz, "More", tint = LinxColors.TextSecondary, modifier = Modifier.size(16.dp))
-                }
-            }
-        }
-
-        // High-Speed 60fps VT100 2D Grid Canvas + Termux Zero-Drop Native IME Sink
+        // Pure Termux-style full-screen VT100 2D Grid Canvas (zero header bar!)
+        // Supports: 2-finger pinch-to-zoom, 1-finger vertical scroll (including during copy mode!),
+        // long-press word select + scroll + long-press extend, and left-edge swipe pass-through to drawer.
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -491,6 +423,47 @@ fun TerminalScreen(
                 .onSizeChanged { sz ->
                     viewWidthPx = sz.width.toFloat()
                     viewHeightPx = sz.height.toFloat()
+                }
+                .pointerInput(Unit) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var wasMultiTouch = false
+                        var isVerticalScroll = false
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var activeFont = currentFontSizeSp
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2) {
+                                wasMultiTouch = true
+                                val zoom = event.calculateZoom()
+                                if (abs(zoom - 1f) > 0.004f) {
+                                    activeFont = (activeFont * zoom).coerceIn(8f, 24f)
+                                    fontSizeSp = activeFont
+                                    toastBanner = "Font ${activeFont.roundToInt()}sp"
+                                }
+                                event.changes.forEach { it.consume() }
+                            } else if (!wasMultiTouch && pressed.size == 1) {
+                                val change = pressed[0]
+                                val dx = change.position.x - change.previousPosition.x
+                                val dy = change.position.y - change.previousPosition.y
+                                totalDx += dx
+                                totalDy += dy
+                                if (!isVerticalScroll && abs(totalDy) > touchSlop && abs(totalDy) >= abs(totalDx)) {
+                                    isVerticalScroll = true
+                                }
+                                // Leave horizontal left-edge swipes unconsumed so the Termux sidebar drawer opens!
+                                if (isVerticalScroll && !currentInAltScreen) {
+                                    val deltaLines = dy / currentCellHeight
+                                    val maxScroll = currentScrollbackSize.toFloat()
+                                    scrollOffsetLines = (scrollOffsetLines + deltaLines).coerceIn(0f, maxScroll)
+                                    change.consume()
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
                 }
                 .pointerInput(Unit) {
                     detectTapGestures(
@@ -503,34 +476,9 @@ fun TerminalScreen(
                         },
                         onLongPress = { pos ->
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            startWordSelectionAt(pos)
+                            startOrExtendSelectionAt(pos)
                         }
                     )
-                }
-                .pointerInput(snapshot.inAltScreen, selActive) {
-                    detectVerticalDragGestures { _, dragAmount ->
-                        if (!selActive && !snapshot.inAltScreen) {
-                            val deltaLines = dragAmount / currentCellHeight
-                            val maxScroll = currentScrollbackSize.toFloat()
-                            scrollOffsetLines = (scrollOffsetLines + deltaLines).coerceIn(0f, maxScroll)
-                        }
-                    }
-                }
-                .pointerInput(Unit) {
-                    // 2-finger pinch-to-zoom font size (exact Termux gesture!)
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        do {
-                            val event = awaitPointerEvent()
-                            if (event.changes.count { it.pressed } >= 2) {
-                                val zoom = event.calculateZoom()
-                                if (abs(zoom - 1f) > 0.015f) {
-                                    fontSizeSp = (fontSizeSp * zoom).coerceIn(8f, 24f)
-                                    event.changes.forEach { it.consume() }
-                                }
-                            }
-                        } while (event.changes.any { it.pressed })
-                    }
                 }
         ) {
             // Native 1dp Zero-Drop Android IME View (InputType.TYPE_NULL -> zero dropped keystrokes!)
@@ -589,12 +537,13 @@ fun TerminalScreen(
                             }
                         }
 
-                        // Draw direct on-canvas text selection highlight
+                        // Draw direct on-canvas text selection highlight (using absolute virtual line index!)
                         if (selActive) {
+                            val virtualY = (sbSize - scrollBack) + y
                             val (s0, s1) = normalizedSelection()
-                            if (y in s0.first..s1.first) {
-                                val hc0 = if (y == s0.first) s0.second.coerceIn(0, colsToDraw - 1) else 0
-                                val hc1 = if (y == s1.first) s1.second.coerceIn(0, colsToDraw - 1) else (colsToDraw - 1)
+                            if (virtualY in s0.first..s1.first) {
+                                val hc0 = if (virtualY == s0.first) s0.second.coerceIn(0, colsToDraw - 1) else 0
+                                val hc1 = if (virtualY == s1.first) s1.second.coerceIn(0, colsToDraw - 1) else (colsToDraw - 1)
                                 if (hc0 <= hc1) {
                                     bgPaint.color = selectionColor
                                     native.drawRect(
@@ -698,92 +647,124 @@ fun TerminalScreen(
                 }
             }
 
-            // Termux-style Draggable Start/End Teardrop Selection Handles + Inline Copy/Paste Bar (NO popup dialog!)
+            // Termux-style Draggable Start/End Teardrop Selection Handles + Inline Copy/Paste Bar
+            // Anchored to absolute virtual line indices so scrolling in copy mode works seamlessly!
             if (selActive) {
                 val padPx = with(density) { 4.dp.toPx() }
-                val handleSizePx = with(density) { 26.dp.toPx() }
+                val handleSizePx = with(density) { 28.dp.toPx() }
+                val edgeZonePx = with(density) { 42.dp.toPx() }
+                val topVirtual = currentTopVirtualRow()
+                val maxVirtual = (totalVirtualRows() - 1).coerceAtLeast(0)
                 val (normStart, normEnd) = normalizedSelection()
 
-                // Start handle (draggable directly on terminal grid)
-                val startX = (padPx + selStartCol * cellWidth - handleSizePx * 0.5f)
-                    .coerceIn(0f, (viewWidthPx - handleSizePx).coerceAtLeast(0f))
-                val startY = (padPx + (selStartRow + 1) * cellHeight)
-                    .coerceIn(0f, (viewHeightPx - handleSizePx).coerceAtLeast(0f))
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(startX.roundToInt(), startY.roundToInt()) }
-                        .size(26.dp)
-                        .pointerInput(snapshot.rows, snapshot.cols, cellWidth, cellHeight) {
-                            var dragX = padPx + selStartCol * cellWidth
-                            var dragY = padPx + selStartRow * cellHeight
-                            detectDragGestures(
-                                onDragStart = {
-                                    dragX = padPx + selStartCol * cellWidth
-                                    dragY = padPx + selStartRow * cellHeight
-                                }
-                            ) { change, dragAmount ->
-                                change.consume()
-                                dragX += dragAmount.x
-                                dragY += dragAmount.y
-                                selStartCol = floor((dragX - padPx) / cellWidth).toInt().coerceIn(0, (snapshot.cols - 1).coerceAtLeast(0))
-                                selStartRow = floor((dragY - padPx) / cellHeight).toInt().coerceIn(0, (snapshot.rows - 1).coerceAtLeast(0))
-                            }
-                        },
-                    contentAlignment = Alignment.TopCenter
-                ) {
+                val startViewportRow = selStartRow - topVirtual
+                val endViewportRow = selEndRow - topVirtual
+
+                // Start handle (visible when within viewport; auto-scrolls when dragged near top/bottom edge!)
+                if (startViewportRow in -1..snapshot.rows) {
+                    val startX = (padPx + selStartCol * cellWidth - handleSizePx * 0.5f)
+                        .coerceIn(0f, (viewWidthPx - handleSizePx).coerceAtLeast(0f))
+                    val startY = (padPx + (startViewportRow + 1) * cellHeight)
+                        .coerceIn(0f, (viewHeightPx - handleSizePx).coerceAtLeast(0f))
                     Box(
                         modifier = Modifier
-                            .size(16.dp)
-                            .background(
-                                LinxColors.Accent,
-                                RoundedCornerShape(topStart = 2.dp, topEnd = 10.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
-                            )
-                    )
+                            .offset { IntOffset(startX.roundToInt(), startY.roundToInt()) }
+                            .size(28.dp)
+                            .pointerInput(snapshot.rows, snapshot.cols, cellWidth, cellHeight) {
+                                var dragX = padPx + selStartCol * cellWidth
+                                var dragY = padPx + (selStartRow - currentTopVirtualRow()) * cellHeight
+                                detectDragGestures(
+                                    onDragStart = {
+                                        dragX = padPx + selStartCol * cellWidth
+                                        dragY = padPx + (selStartRow - currentTopVirtualRow()) * cellHeight
+                                    }
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    dragX = (dragX + dragAmount.x).coerceIn(padPx, (viewWidthPx - padPx).coerceAtLeast(padPx))
+                                    dragY = (dragY + dragAmount.y).coerceIn(0f, viewHeightPx.coerceAtLeast(1f))
+                                    if (!currentInAltScreen) {
+                                        val maxSb = currentScrollbackSize.toFloat()
+                                        if (dragY < edgeZonePx && dragAmount.y < 0f) {
+                                            scrollOffsetLines = (scrollOffsetLines + 0.65f).coerceIn(0f, maxSb)
+                                        } else if (dragY > viewHeightPx - edgeZonePx && dragAmount.y > 0f) {
+                                            scrollOffsetLines = (scrollOffsetLines - 0.65f).coerceIn(0f, maxSb)
+                                        }
+                                    }
+                                    selStartCol = floor((dragX - padPx) / cellWidth).toInt().coerceIn(0, (snapshot.cols - 1).coerceAtLeast(0))
+                                    val vpRow = floor((dragY - padPx) / cellHeight).toInt().coerceIn(0, (snapshot.rows - 1).coerceAtLeast(0))
+                                    selStartRow = (currentTopVirtualRow() + vpRow).coerceIn(0, maxVirtual)
+                                }
+                            },
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .background(
+                                    LinxColors.Accent,
+                                    RoundedCornerShape(topStart = 2.dp, topEnd = 10.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+                                )
+                        )
+                    }
                 }
 
-                // End handle (draggable directly on terminal grid)
-                val endX = (padPx + (selEndCol + 1) * cellWidth - handleSizePx * 0.5f)
-                    .coerceIn(0f, (viewWidthPx - handleSizePx).coerceAtLeast(0f))
-                val endY = (padPx + (selEndRow + 1) * cellHeight)
-                    .coerceIn(0f, (viewHeightPx - handleSizePx).coerceAtLeast(0f))
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(endX.roundToInt(), endY.roundToInt()) }
-                        .size(26.dp)
-                        .pointerInput(snapshot.rows, snapshot.cols, cellWidth, cellHeight) {
-                            var dragX = padPx + selEndCol * cellWidth
-                            var dragY = padPx + selEndRow * cellHeight
-                            detectDragGestures(
-                                onDragStart = {
-                                    dragX = padPx + selEndCol * cellWidth
-                                    dragY = padPx + selEndRow * cellHeight
-                                }
-                            ) { change, dragAmount ->
-                                change.consume()
-                                dragX += dragAmount.x
-                                dragY += dragAmount.y
-                                selEndCol = floor((dragX - padPx) / cellWidth).toInt().coerceIn(0, (snapshot.cols - 1).coerceAtLeast(0))
-                                selEndRow = floor((dragY - padPx) / cellHeight).toInt().coerceIn(0, (snapshot.rows - 1).coerceAtLeast(0))
-                            }
-                        },
-                    contentAlignment = Alignment.TopCenter
-                ) {
+                // End handle (visible when within viewport; auto-scrolls when dragged near top/bottom edge!)
+                if (endViewportRow in -1..snapshot.rows) {
+                    val endX = (padPx + (selEndCol + 1) * cellWidth - handleSizePx * 0.5f)
+                        .coerceIn(0f, (viewWidthPx - handleSizePx).coerceAtLeast(0f))
+                    val endY = (padPx + (endViewportRow + 1) * cellHeight)
+                        .coerceIn(0f, (viewHeightPx - handleSizePx).coerceAtLeast(0f))
                     Box(
                         modifier = Modifier
-                            .size(16.dp)
-                            .background(
-                                LinxColors.Accent,
-                                RoundedCornerShape(topStart = 10.dp, topEnd = 2.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
-                            )
-                    )
+                            .offset { IntOffset(endX.roundToInt(), endY.roundToInt()) }
+                            .size(28.dp)
+                            .pointerInput(snapshot.rows, snapshot.cols, cellWidth, cellHeight) {
+                                var dragX = padPx + selEndCol * cellWidth
+                                var dragY = padPx + (selEndRow - currentTopVirtualRow()) * cellHeight
+                                detectDragGestures(
+                                    onDragStart = {
+                                        dragX = padPx + selEndCol * cellWidth
+                                        dragY = padPx + (selEndRow - currentTopVirtualRow()) * cellHeight
+                                    }
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    dragX = (dragX + dragAmount.x).coerceIn(padPx, (viewWidthPx - padPx).coerceAtLeast(padPx))
+                                    dragY = (dragY + dragAmount.y).coerceIn(0f, viewHeightPx.coerceAtLeast(1f))
+                                    if (!currentInAltScreen) {
+                                        val maxSb = currentScrollbackSize.toFloat()
+                                        if (dragY < edgeZonePx && dragAmount.y < 0f) {
+                                            scrollOffsetLines = (scrollOffsetLines + 0.65f).coerceIn(0f, maxSb)
+                                        } else if (dragY > viewHeightPx - edgeZonePx && dragAmount.y > 0f) {
+                                            scrollOffsetLines = (scrollOffsetLines - 0.65f).coerceIn(0f, maxSb)
+                                        }
+                                    }
+                                    selEndCol = floor((dragX - padPx) / cellWidth).toInt().coerceIn(0, (snapshot.cols - 1).coerceAtLeast(0))
+                                    val vpRow = floor((dragY - padPx) / cellHeight).toInt().coerceIn(0, (snapshot.rows - 1).coerceAtLeast(0))
+                                    selEndRow = (currentTopVirtualRow() + vpRow).coerceIn(0, maxVirtual)
+                                }
+                            },
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .background(
+                                    LinxColors.Accent,
+                                    RoundedCornerShape(topStart = 10.dp, topEnd = 2.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+                                )
+                        )
+                    }
                 }
 
                 // Floating Inline Action Bar: Copy | Paste | All | More | Close
-                val barY = if (normStart.first >= 2) {
-                    (padPx + normStart.first * cellHeight - with(density) { 44.dp.toPx() }).coerceAtLeast(6f)
-                } else {
-                    (padPx + (normEnd.first + 2) * cellHeight + with(density) { 8.dp.toPx() })
-                        .coerceAtMost((viewHeightPx - with(density) { 46.dp.toPx() }).coerceAtLeast(6f))
+                // Stays visible at top when user scrolls selection partially off-screen!
+                val normStartVp = normStart.first - topVirtual
+                val normEndVp = normEnd.first - topVirtual
+                val barY = when {
+                    normStartVp !in 0 until snapshot.rows -> with(density) { 8.dp.toPx() }
+                    normStartVp >= 2 -> (padPx + normStartVp * cellHeight - with(density) { 46.dp.toPx() }).coerceAtLeast(8f)
+                    else -> (padPx + (normEndVp.coerceIn(0, snapshot.rows - 1) + 2) * cellHeight + with(density) { 8.dp.toPx() })
+                        .coerceAtMost((viewHeightPx - with(density) { 48.dp.toPx() }).coerceAtLeast(8f))
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),

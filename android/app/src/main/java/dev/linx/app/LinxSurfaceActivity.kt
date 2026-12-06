@@ -15,9 +15,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -80,6 +82,7 @@ class LinxSurfaceActivity : ComponentActivity() {
         const val EXTRA_PROFILE_H = "profile_h"
         const val EXTRA_SENSITIVITY = "sensitivity"
         const val EXTRA_NATURAL_SCROLL = "natural_scroll"
+        const val EXTRA_SKIP_AUTO_START = "skip_auto_start"
     }
 
     private lateinit var env: LinxEnvironment
@@ -101,7 +104,9 @@ class LinxSurfaceActivity : ComponentActivity() {
         runCatching { clipboardManager?.addPrimaryClipChangedListener(clipListener) }
         LinxSessionManager.ensureStarted(applicationContext, env)
         request = readRequest(intent)
-        launchDesktop(command = if (savedInstanceState == null) request.command else "")
+        if (!request.skipAutoStart) {
+            launchDesktop(command = if (savedInstanceState == null) request.command else "")
+        }
         val prefs = getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
 
         setContent {
@@ -136,7 +141,9 @@ class LinxSurfaceActivity : ComponentActivity() {
         setIntent(intent)
         val old = request
         request = readRequest(intent)
-        if (request != old || request.command.contains(" --new-tab ")) launchDesktop(request.command)
+        if (!request.skipAutoStart && (request != old || request.command.contains(" --new-tab "))) {
+            launchDesktop(request.command)
+        }
     }
 
     override fun onResume() {
@@ -185,7 +192,8 @@ class LinxSurfaceActivity : ComponentActivity() {
         width = intent.getIntExtra(EXTRA_PROFILE_W, 1600).coerceIn(480, 2048),
         height = intent.getIntExtra(EXTRA_PROFILE_H, 720).coerceIn(480, 2048),
         sensitivity = intent.getFloatExtra(EXTRA_SENSITIVITY, 1.35f),
-        naturalScroll = intent.getBooleanExtra(EXTRA_NATURAL_SCROLL, true)
+        naturalScroll = intent.getBooleanExtra(EXTRA_NATURAL_SCROLL, true),
+        skipAutoStart = intent.getBooleanExtra(EXTRA_SKIP_AUTO_START, false)
     )
 
     private fun launchDesktop(command: String, restart: Boolean = false) {
@@ -215,7 +223,8 @@ private data class DisplayRequest(
     val width: Int = 1600,
     val height: Int = 720,
     val sensitivity: Float = 1.35f,
-    val naturalScroll: Boolean = true
+    val naturalScroll: Boolean = true,
+    val skipAutoStart: Boolean = false
 )
 
 private val MouseButton.xButton: Int
@@ -299,8 +308,8 @@ private fun LinxDisplay(
     var directTouch by rememberSaveable { mutableStateOf(prefs.getBoolean("direct_touch", false)) }
     val shareUrl by LinxScreenShare.url.collectAsState()
     val audioState by LinxAudioSession.state.collectAsState()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
     var sharingSheet by rememberSaveable { mutableStateOf(false) }
-    var audioSheet by rememberSaveable { mutableStateOf(false) }
     var sharingError by remember { mutableStateOf<String?>(null) }
     var installingTerminal by remember { mutableStateOf(false) }
     var terminalInstallError by remember { mutableStateOf<String?>(null) }
@@ -311,7 +320,6 @@ private fun LinxDisplay(
     var ime by remember { mutableStateOf<TerminalInputView?>(null) }
     var hold by remember { mutableStateOf<Job?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
-    var controls by rememberSaveable { mutableStateOf(false) }
     var terminalSplit by rememberSaveable { mutableStateOf(false) }
     var holdLatched by remember { mutableStateOf(false) }
     var speed by remember(request.sensitivity) { mutableFloatStateOf(request.sensitivity) }
@@ -425,6 +433,7 @@ private fun LinxDisplay(
         val handoff = File(env.tmpDir, "linx_handoff_url.txt")
         val nativeAction = File(env.tmpDir, "linx_desktop_action")
         val audioModeFile = File(env.tmpDir, "linx_audio_mode")
+        val globalAction = File(env.tmpDir, "linx_action.txt")
         fun readRequest(file: File): String {
             if (!file.isFile) return ""
             val value = runCatching { file.readText().trim() }.getOrDefault("")
@@ -433,6 +442,19 @@ private fun LinxDisplay(
         while (isActive) {
             val (url, destination, audioModeReq) = withContext(Dispatchers.IO) {
                 Triple(readRequest(handoff), readRequest(nativeAction), readRequest(audioModeFile))
+            }
+            val closeRequested = withContext(Dispatchers.IO) {
+                if (globalAction.isFile) {
+                    val act = runCatching { globalAction.readText().trim() }.getOrDefault("")
+                    if (act == "close_display") {
+                        globalAction.delete()
+                        true
+                    } else false
+                } else false
+            }
+            if (closeRequested) {
+                onExit()
+                break
             }
             if (audioModeReq.isNotBlank()) {
                 val parsed = audioModeReq.toIntOrNull()
@@ -522,12 +544,13 @@ private fun LinxDisplay(
         if (!imeVisible && wasImeVisible) keyboardRequested = false
         wasImeVisible = imeVisible
     }
-    BackHandler(enabled = sharingSheet || controls || keyboardRequested || terminalSplit) {
+    BackHandler(enabled = true) {
         when {
             sharingSheet -> sharingSheet = false
-            controls -> controls = false
+            drawerState.isOpen -> scope.launch { drawerState.close() }
             keyboardRequested -> keyboardRequested = false
-            else -> terminalSplit = false
+            terminalSplit -> terminalSplit = false
+            else -> scope.launch { drawerState.open() }
         }
     }
 
@@ -568,7 +591,6 @@ private fun LinxDisplay(
                 Box(Modifier.fillMaxSize().pointerInteropFilter { event ->
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
-                            controls = false
                             pointer.clearScroll()
                             output(trackpad.onDown(event.points(), event.eventTime))
                             hold = scope.launch {
@@ -603,15 +625,15 @@ private fun LinxDisplay(
                         Icon(Icons.Rounded.DesktopWindows, null, tint = MaterialTheme.colorScheme.primary)
                         Text(if (installed && !startupExpired) "Opening Linux desktop" else "Linux desktop", style = MaterialTheme.typography.titleLarge)
                         Text(when {
-                            !installed -> "Import the Arch Linux ARM64 runtime and X11 bundle in Settings."
-                            startupExpired -> "The display is taking longer to start. Retry or check the runtime in Settings."
+                            !installed -> "Belum ada distro atau X11. Ketik `linx install ubuntu` lalu `apt install xorg xfce4` di terminal."
+                            startupExpired -> "Display X11 belum merespons. Coba Retry atau kembali ke TTY1 Terminal."
                             else -> "Starting X11 for ${request.label}."
                         })
                         if (installed && !startupExpired) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (!installed || startupExpired) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (installed) Button(onClick = { restartCount++; onRestart() }) { Text("Retry") }
-                                OutlinedButton(onClick = { onOpenTab(1) }) { Text("Settings") }
+                                OutlinedButton(onClick = { onOpenTab(0) }) { Text("Terminal") }
                             }
                         }
                     }
@@ -622,7 +644,7 @@ private fun LinxDisplay(
     }
 
     fun toggleKeyboard() {
-        controls = false
+        scope.launch { drawerState.close() }
         keyboardRequested = terminalSplit || !(keyboardRequested || imeVisible)
         terminalSplit = false
     }
@@ -642,93 +664,240 @@ private fun LinxDisplay(
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
-        if (terminalSplit && landscape) {
-            Row(Modifier.fillMaxWidth().weight(1f)) {
-                display(Modifier.weight(0.57f).fillMaxHeight())
-                VerticalDivider()
-                Box(Modifier.weight(0.43f)) { SplitTerminal(env, onOpenUrl) }
-            }
-        } else if (terminalSplit) {
-            display(Modifier.fillMaxWidth().weight(0.55f))
-            HorizontalDivider()
-            Box(Modifier.weight(0.45f)) { SplitTerminal(env, onOpenUrl) }
-        } else {
-            display(Modifier.fillMaxWidth().weight(1f))
-        }
-        if (isReady) {
-            HorizontalDivider()
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(1.dp),
-                    verticalAlignment = Alignment.CenterVertically
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = drawerState.isOpen,
+        drawerContent = {
+            ModalDrawerSheet(modifier = Modifier.width(304.dp)) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    FilledTonalButton(
-                        onClick = ::toggleKeyboard,
-                        modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp)
-                    ) {
-                        val showing = keyboardRequested || imeVisible
-                        Icon(if (showing) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard, null, Modifier.size(20.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (showing) "Hide keys" else "Keyboard", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(request.label, style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "${width} × ${height}  ·  $windowCount Linux windows",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    HorizontalDivider()
+
+                    // Quick input actions
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalButton(
+                            onClick = ::toggleKeyboard,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Keyboard, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (keyboardRequested || imeVisible) "Hide" else "Keys", maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = { scope.launch { drawerState.close() }; rightClick() },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Mouse, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Right", maxLines = 1)
+                        }
                     }
-                    IconButton(onClick = ::rightClick) {
-                        Icon(Icons.Rounded.Mouse, "Right click")
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { toggleHold(); scope.launch { drawerState.close() } },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                        ) {
+                            Icon(if (holdLatched) Icons.Rounded.Lock else Icons.Rounded.PanTool, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (holdLatched) "Release" else "Hold Drag", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { pointer.move(trackpad.cursorX, trackpad.cursorY); X11.sendClick(socketPath, 2); scope.launch { drawerState.close() } },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                        ) { Text("Middle", maxLines = 1) }
                     }
-                    IconButton(onClick = ::toggleHold) {
-                        Icon(
-                            if (holdLatched) Icons.Rounded.Lock else Icons.Rounded.PanTool,
-                            if (holdLatched) "Release left button" else "Hold left button",
-                            tint = if (holdLatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+
+                    HorizontalDivider()
+
+                    Text("Audio & Mic Loopback", style = MaterialTheme.typography.labelLarge)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        MicInputMode.entries.forEach { mode ->
+                            val selected = audioState.micInputMode == mode
+                            FilterChip(
+                                selected = selected,
+                                onClick = { LinxAudioSession.setMicInputMode(mode) },
+                                label = { Text(mode.label, modifier = Modifier.fillMaxWidth()) },
+                                leadingIcon = {
+                                    Icon(
+                                        when (mode) {
+                                            MicInputMode.PHONE_MIC -> Icons.Rounded.Mic
+                                            MicInputMode.SYSTEM_AUDIO -> Icons.Rounded.MusicNote
+                                            MicInputMode.MIXED -> Icons.Rounded.GraphicEq
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Text("Pointer Mode", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !directTouch,
+                            onClick = { directTouch = false; prefs.edit().putBoolean("direct_touch", false).apply() },
+                            label = { Text("Trackpad") }
+                        )
+                        FilterChip(
+                            selected = directTouch,
+                            onClick = { directTouch = true; prefs.edit().putBoolean("direct_touch", true).apply() },
+                            label = { Text("Touch") }
                         )
                     }
-                    IconButton(onClick = { audioSheet = true }) {
-                        val micMode = audioState.micInputMode
-                        Icon(
-                            when (micMode) {
-                                MicInputMode.PHONE_MIC -> Icons.Rounded.Mic
-                                MicInputMode.SYSTEM_AUDIO -> Icons.Rounded.MusicNote
-                                MicInputMode.MIXED -> Icons.Rounded.GraphicEq
+                    Text("Pointer speed  ${"%.2f".format(speed)}×", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = speed, onValueChange = { speed = it }, valueRange = 0.6f..2.6f,
+                        onValueChangeFinished = { onSpeedChange(speed) }
+                    )
+
+                    HorizontalDivider()
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                keyboardRequested = false
+                                ime?.hideKeyboard()
+                                terminalSplit = !terminalSplit
+                                scope.launch { drawerState.close() }
                             },
-                            "Audio & Mic source: ${micMode.label}",
-                            tint = if (micMode != MicInputMode.PHONE_MIC) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                        )
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text(if (terminalSplit) "Full X11" else "Split TTY", maxLines = 1) }
+                        OutlinedButton(
+                            onClick = {
+                                sharingError = null
+                                linkCopied = false
+                                scope.launch { drawerState.close() }
+                                sharingSheet = true
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text(if (shareUrl != null) "Sharing" else "Cast LAN", maxLines = 1) }
                     }
-                    IconButton(onClick = {
-                        sharingError = null
-                        linkCopied = false
-                        sharingSheet = true
-                    }) {
-                        Icon(
-                            if (shareUrl != null) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-                            if (shareUrl != null) "Desktop sharing is active" else "Share desktop",
-                            tint = if (shareUrl != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                        )
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(
+                            onClick = {
+                                onRotate(if (landscape) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
+                                scope.launch { drawerState.close() }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Rotate") }
+                        TextButton(
+                            onClick = {
+                                onRotate(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+                                scope.launch { drawerState.close() }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Auto") }
                     }
-                    IconButton(onClick = { controls = true }) {
-                        Icon(Icons.Rounded.Tune, "Display controls")
+
+                    HorizontalDivider()
+
+                    Button(
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            onOpenTab(0)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Terminal, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Return to TTY1 Terminal")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            env.runLinuxCommandAsync("stopx")
+                            onExit()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.PowerSettingsNew, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Stop X11 (stopx)")
                     }
                 }
             }
         }
-        if (keyboardRequested && !terminalSplit) {
-            Surface(tonalElevation = 2.dp) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AssistChip(onClick = { sendKey(0xff1b) }, label = { Text("Esc") })
-                    AssistChip(onClick = { sendKey(0xff09) }, label = { Text("Tab") })
-                    FilterChip(selected = ctrl, onClick = { ctrl = !ctrl }, label = { Text("Ctrl") })
-                    FilterChip(selected = alt, onClick = { alt = !alt }, label = { Text("Alt") })
-                    listOf("←" to 0xff51, "↑" to 0xff52, "↓" to 0xff54, "→" to 0xff53).forEach { (label, key) ->
-                        AssistChip(onClick = { sendKey(key) }, label = { Text(label) })
+    ) {
+        // 100% Pure Full-Screen Edge-to-Edge Linux Desktop (ZERO permanent Android bottom toolbar!)
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
+            Column(Modifier.fillMaxSize()) {
+                if (terminalSplit && landscape) {
+                    Row(Modifier.fillMaxWidth().weight(1f)) {
+                        display(Modifier.weight(0.57f).fillMaxHeight())
+                        VerticalDivider()
+                        Box(Modifier.weight(0.43f)) { SplitTerminal(env, onOpenUrl) }
                     }
-                    AssistChip(onClick = { sendText(clipboard.getText()?.text.orEmpty()) }, label = { Text("Paste") })
-                    IconButton(onClick = { keyboardRequested = false }) { Icon(Icons.Rounded.KeyboardHide, "Hide keyboard") }
+                } else if (terminalSplit) {
+                    display(Modifier.fillMaxWidth().weight(0.55f))
+                    HorizontalDivider()
+                    Box(Modifier.weight(0.45f)) { SplitTerminal(env, onOpenUrl) }
+                } else {
+                    display(Modifier.fillMaxWidth().weight(1f))
+                }
+                if (keyboardRequested && !terminalSplit) {
+                    Surface(tonalElevation = 2.dp) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AssistChip(onClick = { sendKey(0xff1b) }, label = { Text("Esc") })
+                            AssistChip(onClick = { sendKey(0xff09) }, label = { Text("Tab") })
+                            FilterChip(selected = ctrl, onClick = { ctrl = !ctrl }, label = { Text("Ctrl") })
+                            FilterChip(selected = alt, onClick = { alt = !alt }, label = { Text("Alt") })
+                            listOf("←" to 0xff51, "↑" to 0xff52, "↓" to 0xff54, "→" to 0xff53).forEach { (label, key) ->
+                                AssistChip(onClick = { sendKey(key) }, label = { Text(label) })
+                            }
+                            AssistChip(onClick = { sendText(clipboard.getText()?.text.orEmpty()) }, label = { Text("Paste") })
+                            IconButton(onClick = { keyboardRequested = false }) { Icon(Icons.Rounded.KeyboardHide, "Hide keyboard") }
+                        }
+                    }
+                }
+            }
+
+            // Ultra-subtle left-edge pill handle to open the Display Sidebar (or press Android Back)
+            if (isReady && !drawerState.isOpen) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(width = 18.dp, height = 64.dp)
+                        .clickable { scope.launch { drawerState.open() } },
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 2.dp)
+                            .size(width = 4.dp, height = 42.dp)
+                            .background(
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f),
+                                RoundedCornerShape(99.dp)
+                            )
+                    )
                 }
             }
         }
@@ -750,60 +919,6 @@ private fun LinxDisplay(
                 if (!installingTerminal) TextButton(onClick = { terminalInstallError = null }) { Text("Close") }
             }
         )
-    }
-
-    if (audioSheet) {
-        ModalBottomSheet(onDismissRequest = { audioSheet = false }) {
-            Column(
-                Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 22.dp, end = 22.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Sumber Mikrofon & Musik", style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    "Pilih suara apa yang masuk saat mikrofon dibuka di Telegram atau aplikasi Linux (berubah langsung tanpa restart):",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                MicInputMode.entries.forEach { mode ->
-                    val selected = audioState.micInputMode == mode
-                    Surface(
-                        onClick = { LinxAudioSession.setMicInputMode(mode) },
-                        shape = MaterialTheme.shapes.large,
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                when (mode) {
-                                    MicInputMode.PHONE_MIC -> Icons.Rounded.Mic
-                                    MicInputMode.SYSTEM_AUDIO -> Icons.Rounded.MusicNote
-                                    MicInputMode.MIXED -> Icons.Rounded.GraphicEq
-                                },
-                                contentDescription = null,
-                                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    mode.label,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    mode.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            RadioButton(selected = selected, onClick = { LinxAudioSession.setMicInputMode(mode) })
-                        }
-                    }
-                }
-            }
-        }
     }
 
     if (sharingSheet) {
@@ -838,97 +953,6 @@ private fun LinxDisplay(
                             }
                         }
                     ) { Text(if (shareStarting) "Starting" else "Start sharing") }
-                }
-            }
-        }
-    }
-
-    if (controls) {
-        ModalBottomSheet(onDismissRequest = { controls = false }) {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Display controls", style = MaterialTheme.typography.headlineMedium)
-                Text("${width} × ${height}  ·  $windowCount Linux windows", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    OutlinedButton(
-                        onClick = { pointer.move(trackpad.cursorX, trackpad.cursorY); X11.sendClick(socketPath, 1); controls = false },
-                        enabled = !holdLatched,
-                        modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)
-                    ) { Text("Left click") }
-                    OutlinedButton(
-                        onClick = { pointer.move(trackpad.cursorX, trackpad.cursorY); X11.sendClick(socketPath, 3); controls = false },
-                        modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)
-                    ) { Text("Right click") }
-                    OutlinedButton(
-                        onClick = { pointer.move(trackpad.cursorX, trackpad.cursorY); X11.sendClick(socketPath, 2); controls = false },
-                        modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)
-                    ) { Text("Middle click") }
-                }
-                Text("Sumber Mikrofon", style = MaterialTheme.typography.titleMedium)
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MicInputMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = audioState.micInputMode == mode,
-                            onClick = { LinxAudioSession.setMicInputMode(mode) },
-                            label = { Text(mode.label) }
-                        )
-                    }
-                }
-                Text("Input mode", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !directTouch,
-                        onClick = { directTouch = false; prefs.edit().putBoolean("direct_touch", false).apply() },
-                        label = { Text("Trackpad") }
-                    )
-                    FilterChip(
-                        selected = directTouch,
-                        onClick = { directTouch = true; prefs.edit().putBoolean("direct_touch", true).apply() },
-                        label = { Text("Touch") }
-                    )
-                }
-                Text(
-                    if (directTouch) "Tap where you want to click. Touch and hold for a context menu."
-                    else "Slide to move the pointer. Tap with two fingers for a context menu.",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text("Pointer speed  ${"%.2f".format(speed)}×", style = MaterialTheme.typography.titleMedium)
-                Slider(
-                    value = speed, onValueChange = { speed = it }, valueRange = 0.6f..2.6f,
-                    onValueChangeFinished = { onSpeedChange(speed) }
-                )
-                HorizontalDivider()
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        controls = false
-                        X11.openDesktopSettings(socketPath)
-                    }, modifier = Modifier.weight(1f)) { Text("Desktop settings") }
-                    OutlinedButton(onClick = {
-                        keyboardRequested = false
-                        ime?.hideKeyboard()
-                        terminalSplit = !terminalSplit
-                        controls = false
-                    }, modifier = Modifier.weight(1f)) { Text(if (terminalSplit) "Hide terminal" else "Split terminal") }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { X11.toggleDesktop(socketPath); controls = false }, modifier = Modifier.weight(1f)) { Text("Desktop") }
-                    TextButton(onClick = { X11.toggleMenu(socketPath); controls = false }, modifier = Modifier.weight(1f)) { Text("Apps") }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        onRotate(if (landscape) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
-                        controls = false
-                    }, modifier = Modifier.weight(1f)) { Text("Rotate") }
-                    TextButton(onClick = {
-                        onRotate(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
-                        controls = false
-                    }, modifier = Modifier.weight(1f)) { Text("Auto rotate") }
-                    TextButton(onClick = onExit, modifier = Modifier.weight(1f)) { Text("Linx home") }
                 }
             }
         }

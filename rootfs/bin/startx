@@ -1,0 +1,75 @@
+#!/bin/bash
+# startx — Arch-style X11 launcher for Linx.
+# Usage:
+#   startx                      (runs ~/.xinitrc, or auto-detected WM/DE, or built-in linx-wm)
+#   startx startxfce4           (launches XFCE4 full-screen with linx-wm --input-only)
+#   startx openbox-session      (launches Openbox full-screen)
+#   startx i3                   (launches i3 full-screen)
+#   startx linx-display-demo    (launches Display Self-Test)
+set -euo pipefail
+
+HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
+ACTION_FILE="${HOME_BASE}/tmp/linx_action.txt"
+export DISPLAY="${DISPLAY:-:0}"
+
+CMD=("$@")
+USE_INPUT_ONLY=0
+
+if [ "${#CMD[@]}" -eq 0 ]; then
+    if [ -x "$HOME/.xinitrc" ]; then
+        CMD=("$HOME/.xinitrc")
+        USE_INPUT_ONLY=1
+    elif [ -f "$HOME/.xinitrc" ]; then
+        CMD=(sh "$HOME/.xinitrc")
+        USE_INPUT_ONLY=1
+    elif command -v startxfce4 >/dev/null 2>&1; then
+        CMD=(startxfce4)
+        USE_INPUT_ONLY=1
+    elif command -v openbox-session >/dev/null 2>&1; then
+        CMD=(openbox-session)
+        USE_INPUT_ONLY=1
+    elif command -v i3 >/dev/null 2>&1; then
+        CMD=(i3)
+        USE_INPUT_ONLY=1
+    fi
+else
+    case "${CMD[0]}" in
+        *xfce*|*openbox*|*i3*|*lxqt*|*fluxbox*|*dwm*|*bspwm*|*icewm*|*jwm*|*mate*|*cinnamon*|*plasma*|*xinitrc*)
+            USE_INPUT_ONLY=1
+            ;;
+    esac
+fi
+
+if [ "${LINX_WM:-}" = "none" ] || [ "${LINX_WM:-}" = "input-only" ]; then
+    USE_INPUT_ONLY=1
+fi
+
+if [ "$USE_INPUT_ONLY" -eq 1 ]; then
+    LINX_WM=input-only linx-x11-start --restart 1600 720
+else
+    linx-x11-start 1600 720
+fi
+
+# Switch Android screen immediately to Full-Screen NDK SurfaceView Display!
+mkdir -p "${HOME_BASE}/tmp"
+echo "open_display_direct" > "$ACTION_FILE"
+
+if [ "${#CMD[@]}" -eq 0 ]; then
+    echo "[startx] Display active on $DISPLAY (using built-in linx-wm). Run 'stopx' to stop."
+    exit 0
+fi
+
+echo "[startx] Starting ${CMD[*]} on $DISPLAY..."
+set +e
+if command -v dbus-run-session >/dev/null 2>&1; then
+    dbus-run-session -- "${CMD[@]}"
+else
+    "${CMD[@]}"
+fi
+RC=$?
+set -e
+
+echo "[startx] Session exited (code $RC), returning to TTY1 terminal..."
+linx-x11-start --stop >/dev/null 2>&1 || true
+echo "close_display" > "$ACTION_FILE"
+exit "$RC"

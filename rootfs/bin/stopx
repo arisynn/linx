@@ -1,0 +1,7 @@
+#!/bin/bash
+# stopx — Stop X11 display session and return to TTY1 terminal
+HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
+linx-x11-start --stop 2>/dev/null || true
+mkdir -p "${HOME_BASE}/tmp"
+echo "close_display" > "${HOME_BASE}/tmp/linx_action.txt"
+echo "[stopx] X11 stopped."

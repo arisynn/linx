@@ -105,8 +105,22 @@ object LinxSessionManager {
             cols = terminalGrid.cols
         )
         _shellRunning.value = started
+        if (!rootfsReady) {
+            terminalGrid.append(
+                "\u001B[1;36mLinx v2.1.0\u001B[0m · PRoot-free ARM64 Linux\r\n" +
+                "Belum ada distro terpasang. Ketik langsung di sini:\r\n" +
+                "  \u001B[1;32mlinx install ubuntu\u001B[0m   (~30 MB · Ubuntu 24.04 ARM64)\r\n" +
+                "  \u001B[1;32mlinx install arch\u001B[0m     (~178 MB · Arch Linux ARM64)\r\n" +
+                "Geser dari tepi kiri untuk menu & pengaturan.\r\n\r\n"
+            )
+        }
         _terminalSnap.value = terminalGrid.snapshot()
 
+    }
+
+    fun appendTerminalText(text: String) {
+        terminalGrid.append(text)
+        scheduleSnapshotPublish()
     }
 
     fun writeInput(text: String) {

@@ -113,7 +113,9 @@ class LinxEnvironment(private val appContext: Context) {
     fun resolveLdLoader(): File? {
         return listOf(
             File(rootfsDir, "usr/lib/ld-linux-aarch64.so.1"),
-            File(rootfsDir, "lib/ld-linux-aarch64.so.1")
+            File(rootfsDir, "lib/ld-linux-aarch64.so.1"),
+            File(rootfsDir, "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"),
+            File(rootfsDir, "lib/aarch64-linux-gnu/ld-linux-aarch64.so.1")
         ).firstOrNull { it.exists() }
     }
 
@@ -145,7 +147,10 @@ class LinxEnvironment(private val appContext: Context) {
             dexOut.setReadable(true, true)
         }
 
-        if (!isRootfsInstalled()) return
+        if (!isRootfsInstalled()) {
+            stageBootstrapLinxCli()
+            return
+        }
 
         // 2. Auto-upgrade core VFS, linx-wm, pkg, rish, storage & Firefox launchers from the bundled core patch
         runCatching {
@@ -169,8 +174,56 @@ class LinxEnvironment(private val appContext: Context) {
         scheduleAutoPatchGoBinaries()
     }
 
+    private fun stageBootstrapLinxCli() {
+        ensureDirectories()
+        runCatching {
+            val hostLinx = File(privateBinDir, "linx")
+            hostLinx.writeText(
+                """
+                #!/system/bin/sh
+                TMP_DIR="${tmpDir.absolutePath}"
+                REQ_FILE="${'$'}TMP_DIR/linx_bootstrap_req"
+                DONE_FILE="${'$'}TMP_DIR/linx_bootstrap_done"
+                case "${'$'}1" in
+                    install)
+                        DISTRO="${'$'}{2:-ubuntu}"
+                        rm -f "${'$'}DONE_FILE"
+                        echo "install:${'$'}DISTRO" > "${'$'}REQ_FILE"
+                        echo "[linx] Memulai instalasi ${'$'}DISTRO..."
+                        while [ ! -f "${'$'}DONE_FILE" ]; do sleep 1; done
+                        ;;
+                    update)
+                        rm -f "${'$'}DONE_FILE"
+                        echo "update" > "${'$'}REQ_FILE"
+                        while [ ! -f "${'$'}DONE_FILE" ]; do sleep 1; done
+                        ;;
+                    storage)
+                        echo "setup_storage" > "${'$'}TMP_DIR/linx_action.txt"
+                        echo "[linx] Membuka izin penyimpanan Android..."
+                        ;;
+                    settings)
+                        echo "open_settings" > "${'$'}TMP_DIR/linx_action.txt"
+                        ;;
+                    *)
+                        echo "Linx Bootstrap CLI — Belum ada distro terpasang."
+                        echo "Perintah:"
+                        echo "  linx install ubuntu   Unduh & pasang Ubuntu 24.04 ARM64 (~30 MB)"
+                        echo "  linx install arch     Unduh & pasang Arch Linux ARM64 (~178 MB)"
+                        echo "  linx storage          Aktifkan akses /sdcard"
+                        echo "  linx settings         Buka pengaturan"
+                        ;;
+                esac
+                """.trimIndent() + "\n"
+            )
+            hostLinx.setExecutable(true, false)
+        }
+    }
+
     fun syncHostBouncers() {
-        if (!isRootfsInstalled()) return
+        if (!isRootfsInstalled()) {
+            stageBootstrapLinxCli()
+            return
+        }
         ensureDirectories()
         val bouncer = File(privateBinDir, ".linx-exec")
         val script = """
@@ -580,6 +633,7 @@ class LinxEnvironment(private val appContext: Context) {
             "LINX_HOME=${filesDir.absolutePath}",
             "LINX_ROOTFS=${rootfsDir.absolutePath}",
             "LINX_BIN=${privateBinDir.absolutePath}",
+            "LINX_FAKEROOT=1",
             "LINX_AUDIO_SOCK=${File(tmpDir, "linx_audio.sock").absolutePath}",
             "LINX_MIC_SOCK=${File(tmpDir, "linx_mic.sock").absolutePath}",
             "LINX_LOOPBACK_SOCK=${File(tmpDir, "linx_loopback.sock").absolutePath}",
@@ -625,7 +679,7 @@ class LinxEnvironment(private val appContext: Context) {
                 "--argv0",
                 "-bash",
                 "--library-path",
-                "${rootfsDir.absolutePath}/usr/lib/firefox:${rootfsDir.absolutePath}/usr/lib:${rootfsDir.absolutePath}/lib"
+                "${rootfsDir.absolutePath}/usr/lib/aarch64-linux-gnu:${rootfsDir.absolutePath}/lib/aarch64-linux-gnu:${rootfsDir.absolutePath}/usr/lib/firefox:${rootfsDir.absolutePath}/usr/lib:${rootfsDir.absolutePath}/lib"
             )
             if (preloads.isNotEmpty()) {
                 args.add("--preload")

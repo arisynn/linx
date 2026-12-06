@@ -21,23 +21,38 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.RadioButton
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,6 +72,7 @@ import dev.linx.app.nativebridge.HardwareProbeReport
 import dev.linx.app.nativebridge.LinxProbeBridge
 import dev.linx.app.runtime.InstallResult
 import dev.linx.app.runtime.LinxAudioSession
+import dev.linx.app.runtime.LinxBootstrapInstaller
 import dev.linx.app.runtime.LinxEnvironment
 import dev.linx.app.runtime.LinxSessionManager
 import dev.linx.app.runtime.MicInputMode
@@ -109,7 +125,7 @@ class MainActivity : ComponentActivity() {
             LinxTheme(appearance) {
                 val scope = rememberCoroutineScope()
                 var selectedScreen by selectedScreenState
-                var showAudioSheet by remember { mutableStateOf(false) }
+                val drawerState = rememberDrawerState(DrawerValue.Closed)
 
                 val savedProfile = remember {
                     val name = prefs.getString("profile", PerformanceProfile.BALANCED.name)
@@ -146,8 +162,12 @@ class MainActivity : ComponentActivity() {
                 var installStatusText by remember { mutableStateOf("") }
                 var isInstallingBundle by remember { mutableStateOf(false) }
 
-                BackHandler(enabled = selectedScreen != 0) {
-                    selectedScreen = 0
+                BackHandler(enabled = drawerState.isOpen || selectedScreen != 0) {
+                    if (drawerState.isOpen) {
+                        scope.launch { drawerState.close() }
+                    } else {
+                        selectedScreen = 0
+                    }
                 }
 
                 DisposableEffect(Unit) {
@@ -261,7 +281,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                fun launchDisplay(appId: String = "display", appName: String = "Linx Display", execCmd: String = "") {
+                fun launchDisplay(
+                    appId: String = "display",
+                    appName: String = "Linx Display",
+                    execCmd: String = "",
+                    skipAutoStart: Boolean = false
+                ) {
                     val (wideW, wideH) = profile.resolveWidescreen(this@MainActivity)
                     val surfaceIntent = Intent(this@MainActivity, LinxSurfaceActivity::class.java).apply {
                         putExtra(LinxSurfaceActivity.EXTRA_APP_ID, appId)
@@ -271,6 +296,7 @@ class MainActivity : ComponentActivity() {
                         putExtra(LinxSurfaceActivity.EXTRA_PROFILE_H, wideH)
                         putExtra(LinxSurfaceActivity.EXTRA_SENSITIVITY, sensitivity)
                         putExtra(LinxSurfaceActivity.EXTRA_NATURAL_SCROLL, naturalScroll)
+                        putExtra(LinxSurfaceActivity.EXTRA_SKIP_AUTO_START, skipAutoStart)
                     }
                     startActivity(surfaceIntent)
                 }
@@ -340,7 +366,47 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Watch bash-driven commands (linx display, linx display-demo, linx audio-mode, URL handoff)
+                // Watch bash-driven HTTPS bootstrap requests (`linx install ubuntu|arch`, `linx update`)
+                // Runs even if the user briefly switches apps mid-download!
+                LaunchedEffect(Unit) {
+                    val reqFile = File(linxEnv.tmpDir, "linx_bootstrap_req")
+                    val doneFile = File(linxEnv.tmpDir, "linx_bootstrap_done")
+                    while (isActive) {
+                        if (reqFile.exists()) {
+                            val req = runCatching { reqFile.readText().trim() }.getOrDefault("")
+                            reqFile.delete()
+                            if (req.isNotEmpty() && !isInstallingBundle) {
+                                isInstallingBundle = true
+                                val success = withContext(Dispatchers.IO) {
+                                    when {
+                                        req.startsWith("install:") -> {
+                                            val distro = req.removePrefix("install:").ifBlank { "ubuntu" }
+                                            LinxBootstrapInstaller.installDistro(linxEnv, distro) { line ->
+                                                LinxSessionManager.appendTerminalText(line)
+                                            }
+                                        }
+                                        req == "update" -> {
+                                            LinxBootstrapInstaller.updateCorePatch(linxEnv) { line ->
+                                                LinxSessionManager.appendTerminalText(line)
+                                            }
+                                        }
+                                        else -> false
+                                    }
+                                }
+                                runCatching { doneFile.writeText(if (success) "ok" else "err") }
+                                isInstallingBundle = false
+                                rootfsInstalled = linxEnv.isRootfsInstalled()
+                                if (success && req.startsWith("install:") && rootfsInstalled) {
+                                    delay(350L)
+                                    LinxSessionManager.startOrRestartShell(applicationContext, linxEnv)
+                                }
+                            }
+                        }
+                        delay(220L)
+                    }
+                }
+
+                // Watch bash-driven commands (startx, linx display, linx display-demo, linx audio-mode, URL handoff)
                 LaunchedEffect(Unit) {
                     refreshProbe()
                     val handoffFile = File(linxEnv.tmpDir, "linx_handoff_url.txt")
@@ -368,10 +434,13 @@ class MainActivity : ComponentActivity() {
                         }
                         if (actionFile.exists()) {
                             val action = runCatching { actionFile.readText().trim() }.getOrDefault("")
-                            actionFile.delete()
+                            if (action != "close_display") {
+                                actionFile.delete()
+                            }
                             when (action) {
                                 "setup_storage" -> requestStorageAccess()
                                 "open_display" -> launchDisplay("display", "Linx Display", "")
+                                "open_display_direct" -> launchDisplay("display", "Linx Desktop", "", skipAutoStart = true)
                                 "open_display_demo" -> launchDisplay("demo", "Linx Display Demo", "/usr/bin/linx-display-demo")
                                 "open_settings" -> selectedScreen = 1
                                 "open_shizuku" -> openShizukuApp()
@@ -382,165 +451,271 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val (resolvedW, resolvedH) = profile.resolveWidescreen(this@MainActivity)
+                val x11Running = File(linxEnv.tmpDir, "linx_input.sock").exists()
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(LinxColors.Bg)
-                ) {
-                    if (selectedScreen == 0) {
-                        TerminalScreen(
-                            snapshot = terminalSnap,
-                            isRunning = shellRunning,
-                            shellLabel = shellLabel,
-                            onSendInput = { text -> LinxSessionManager.writeInput(text) },
-                            onPasteText = { text -> LinxSessionManager.pasteText(text) },
-                            onSendRawBytes = { bytes -> LinxSessionManager.writeRawBytes(bytes) },
-                            onResize = { r, c -> LinxSessionManager.resize(r, c) },
-                            onClear = { LinxSessionManager.clearTerminal() },
-                            onRestart = {
-                                linxEnv.syncBundledAssets()
-                                LinxSessionManager.startOrRestartShell(applicationContext, linxEnv)
-                            },
-                            onCopyAll = { LinxSessionManager.copyAllText() },
-                            onExtractUrls = { LinxSessionManager.extractUrls() },
-                            onOpenUrl = { url ->
-                                if (linxEnv.isFirefoxInstalled()) {
-                                    val safeUrl = url.replace("'", "'\\''")
-                                    launchDisplay("firefox", "Firefox", "/usr/bin/linx-firefox --new-tab '$safeUrl'")
-                                } else {
-                                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                                }
-                            },
-                            onOpenDisplay = { launchDisplay("display", "Linx Display", "") },
-                            onOpenAudio = { showAudioSheet = true },
-                            onOpenSettings = { selectedScreen = 1 },
-                            audioLoopbackActive = audioState.micInputMode != MicInputMode.PHONE_MIC
-                        )
-                    } else {
-                        Column(Modifier.fillMaxSize().background(LinxColors.Bg)) {
-                            Surface(color = LinxColors.Surface) {
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    gesturesEnabled = selectedScreen == 0,
+                    drawerContent = {
+                        ModalDrawerSheet(
+                            drawerContainerColor = LinxColors.Surface,
+                            modifier = Modifier.width(288.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .statusBarsPadding()
+                                    .navigationBarsPadding()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 14.dp, vertical = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
-                                    IconButton(onClick = { selectedScreen = 0 }) {
-                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to Terminal", tint = LinxColors.TextPrimary)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .background(
+                                                if (shellRunning) LinxColors.Emerald else LinxColors.Rose,
+                                                RoundedCornerShape(99.dp)
+                                            )
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            "Linx",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = LinxColors.TextPrimary
+                                        )
+                                        Text(
+                                            "$shellLabel · ${terminalSnap.cols}×${terminalSnap.rows}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = LinxColors.TextSecondary
+                                        )
                                     }
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Settings", style = MaterialTheme.typography.titleLarge, color = LinxColors.TextPrimary)
                                 }
+
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = LinxColors.Border)
+
+                                val drawerItemColors = NavigationDrawerItemDefaults.colors(
+                                    unselectedContainerColor = LinxColors.Surface,
+                                    unselectedIconColor = LinxColors.TextSecondary,
+                                    unselectedTextColor = LinxColors.TextPrimary
+                                )
+
+                                NavigationDrawerItem(
+                                    label = {
+                                        Column {
+                                            Text(if (x11Running) "Switch to Desktop (X11)" else "Open Display (X11)")
+                                            Text(
+                                                if (x11Running) "Active X11 session" else "Or run startx in terminal",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = LinxColors.TextSecondary
+                                            )
+                                        }
+                                    },
+                                    icon = { Icon(Icons.Rounded.DesktopWindows, null, tint = LinxColors.Accent) },
+                                    selected = false,
+                                    colors = drawerItemColors,
+                                    onClick = {
+                                        scope.launch { drawerState.close() }
+                                        launchDisplay(
+                                            appId = "display",
+                                            appName = "Linx Desktop",
+                                            execCmd = "",
+                                            skipAutoStart = File(linxEnv.tmpDir, "linx_input.sock").exists()
+                                        )
+                                    }
+                                )
+
+                                NavigationDrawerItem(
+                                    label = { Text("Clear Terminal") },
+                                    icon = { Icon(Icons.Rounded.DeleteSweep, null) },
+                                    selected = false,
+                                    colors = drawerItemColors,
+                                    onClick = {
+                                        scope.launch { drawerState.close() }
+                                        LinxSessionManager.clearTerminal()
+                                    }
+                                )
+
+                                NavigationDrawerItem(
+                                    label = { Text("Restart Shell") },
+                                    icon = { Icon(Icons.Rounded.Refresh, null) },
+                                    selected = false,
+                                    colors = drawerItemColors,
+                                    onClick = {
+                                        scope.launch { drawerState.close() }
+                                        linxEnv.syncBundledAssets()
+                                        LinxSessionManager.startOrRestartShell(applicationContext, linxEnv)
+                                    }
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = LinxColors.Border)
+
+                                Text(
+                                    "Audio & Mic Loopback",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = LinxColors.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    MicInputMode.entries.forEach { mode ->
+                                        val selected = audioState.micInputMode == mode
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { LinxAudioSession.setMicInputMode(mode) },
+                                            label = { Text(mode.label, modifier = Modifier.fillMaxWidth()) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    when (mode) {
+                                                        MicInputMode.PHONE_MIC -> Icons.Rounded.Mic
+                                                        MicInputMode.SYSTEM_AUDIO -> Icons.Rounded.MusicNote
+                                                        MicInputMode.MIXED -> Icons.Rounded.GraphicEq
+                                                    },
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = LinxColors.Border)
+
+                                NavigationDrawerItem(
+                                    label = { Text("Settings") },
+                                    icon = { Icon(Icons.Rounded.Settings, null) },
+                                    selected = false,
+                                    colors = drawerItemColors,
+                                    onClick = {
+                                        scope.launch { drawerState.close() }
+                                        selectedScreen = 1
+                                    }
+                                )
+
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    if (rootfsInstalled) "Tip: ketik `startx` untuk desktop penuh, `linx update` untuk update dari GitHub."
+                                    else "Belum ada distro. Ketik `linx install ubuntu` atau `linx install arch` di terminal.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LinxColors.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                )
                             }
-                            HorizontalDivider()
-                            DiagnosticsScreen(
-                                appearance = appearance,
-                                onAppearanceChange = {
-                                    appearance = it
-                                    prefs.edit().putString(LinxAppearance.preferenceKey, it.name).apply()
-                                },
-                                probe = probeReport,
-                                profile = profile,
-                                resolvedResolution = "${resolvedW}×${resolvedH}",
-                                rootfsInstalled = rootfsInstalled,
-                                storageGranted = storageGranted,
-                                audioState = audioState,
-                                microphoneRecording = microphoneRecording,
-                                audioTestRunning = audioTestRunning,
-                                audioTestResult = audioTestResult,
-                                shizukuInstalled = shizukuInstalled,
-                                shizukuAuthorized = shizukuAuthorized,
-                                rishReady = rishReady,
-                                installStatusText = installStatusText,
-                                isInstallingBundle = isInstallingBundle,
-                                trackpadSensitivity = sensitivity,
-                                naturalScroll = naturalScroll,
-                                onSelectProfile = {
-                                    profile = it
-                                    prefs.edit().putString("profile", it.name).apply()
-                                },
-                                onSetupStorage = { requestStorageAccess() },
-                                onSetupMicrophone = { configureOrTestAudio() },
-                                onConnectShizuku = { openShizukuOrConnectRish() },
-                                onOpenShizukuApp = { openShizukuApp() },
-                                onImportBundle = { bundlePicker.launch(arrayOf("*/*")) },
-                                onRunPkgUpgrade = {
-                                    selectedScreen = 0
-                                    LinxSessionManager.writeInput("pkg upgrade -y\r")
-                                },
-                                onInstallFirefoxInTerminal = {
-                                    selectedScreen = 0
-                                    LinxSessionManager.writeInput("pkg install firefox\r")
-                                },
-                                onSensitivityChange = {
-                                    sensitivity = it
-                                    prefs.edit().putFloat("sensitivity", it).apply()
-                                },
-                                onNaturalScrollChange = {
-                                    naturalScroll = it
-                                    prefs.edit().putBoolean("natural_scroll", it).apply()
-                                },
-                                onRerunProbe = { refreshProbe() },
-                                onExportReport = {
-                                    val json = Json { prettyPrint = true }
-                                    probeReport?.let { json.encodeToString(it) } ?: "{}"
-                                }
-                            )
                         }
                     }
-
-                    if (showAudioSheet) {
-                        ModalBottomSheet(onDismissRequest = { showAudioSheet = false }) {
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .navigationBarsPadding()
-                                    .padding(start = 22.dp, end = 22.dp, bottom = 24.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Text("Sumber Mikrofon & Loopback", style = MaterialTheme.typography.headlineMedium)
-                                Text(
-                                    "Atur suara input saat mikrofon dibuka (juga bisa dari bash: linx audio-mode mic|music|mix):",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                MicInputMode.entries.forEach { mode ->
-                                    val selected = audioState.micInputMode == mode
-                                    Surface(
-                                        onClick = { LinxAudioSession.setMicInputMode(mode) },
-                                        shape = MaterialTheme.shapes.large,
-                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                        ) {
-                                            Icon(
-                                                when (mode) {
-                                                    MicInputMode.PHONE_MIC -> Icons.Rounded.Mic
-                                                    MicInputMode.SYSTEM_AUDIO -> Icons.Rounded.MusicNote
-                                                    MicInputMode.MIXED -> Icons.Rounded.GraphicEq
-                                                },
-                                                contentDescription = null,
-                                                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    mode.label,
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                                )
-                                                Text(
-                                                    mode.subtitle,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            RadioButton(selected = selected, onClick = { LinxAudioSession.setMicInputMode(mode) })
-                                        }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(LinxColors.Bg)
+                    ) {
+                        if (selectedScreen == 0) {
+                            TerminalScreen(
+                                snapshot = terminalSnap,
+                                isRunning = shellRunning,
+                                shellLabel = shellLabel,
+                                onSendInput = { text -> LinxSessionManager.writeInput(text) },
+                                onPasteText = { text -> LinxSessionManager.pasteText(text) },
+                                onSendRawBytes = { bytes -> LinxSessionManager.writeRawBytes(bytes) },
+                                onResize = { r, c -> LinxSessionManager.resize(r, c) },
+                                onClear = { LinxSessionManager.clearTerminal() },
+                                onRestart = {
+                                    linxEnv.syncBundledAssets()
+                                    LinxSessionManager.startOrRestartShell(applicationContext, linxEnv)
+                                },
+                                onCopyAll = { LinxSessionManager.copyAllText() },
+                                onExtractUrls = { LinxSessionManager.extractUrls() },
+                                onOpenUrl = { url ->
+                                    if (linxEnv.isFirefoxInstalled()) {
+                                        val safeUrl = url.replace("'", "'\\''")
+                                        launchDisplay("firefox", "Firefox", "/usr/bin/linx-firefox --new-tab '$safeUrl'")
+                                    } else {
+                                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                                     }
                                 }
+                            )
+                        } else {
+                            Column(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(LinxColors.Bg)
+                                    .statusBarsPadding()
+                                    .navigationBarsPadding()
+                            ) {
+                                Surface(color = LinxColors.Surface) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(onClick = { selectedScreen = 0 }) {
+                                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to Terminal", tint = LinxColors.TextPrimary)
+                                        }
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Settings", style = MaterialTheme.typography.titleLarge, color = LinxColors.TextPrimary)
+                                    }
+                                }
+                                HorizontalDivider()
+                                DiagnosticsScreen(
+                                    appearance = appearance,
+                                    onAppearanceChange = {
+                                        appearance = it
+                                        prefs.edit().putString(LinxAppearance.preferenceKey, it.name).apply()
+                                    },
+                                    probe = probeReport,
+                                    profile = profile,
+                                    resolvedResolution = "${resolvedW}×${resolvedH}",
+                                    rootfsInstalled = rootfsInstalled,
+                                    storageGranted = storageGranted,
+                                    audioState = audioState,
+                                    microphoneRecording = microphoneRecording,
+                                    audioTestRunning = audioTestRunning,
+                                    audioTestResult = audioTestResult,
+                                    shizukuInstalled = shizukuInstalled,
+                                    shizukuAuthorized = shizukuAuthorized,
+                                    rishReady = rishReady,
+                                    installStatusText = installStatusText,
+                                    isInstallingBundle = isInstallingBundle,
+                                    trackpadSensitivity = sensitivity,
+                                    naturalScroll = naturalScroll,
+                                    onSelectProfile = {
+                                        profile = it
+                                        prefs.edit().putString("profile", it.name).apply()
+                                    },
+                                    onSetupStorage = { requestStorageAccess() },
+                                    onSetupMicrophone = { configureOrTestAudio() },
+                                    onConnectShizuku = { openShizukuOrConnectRish() },
+                                    onOpenShizukuApp = { openShizukuApp() },
+                                    onImportBundle = { bundlePicker.launch(arrayOf("*/*")) },
+                                    onRunPkgUpgrade = {
+                                        selectedScreen = 0
+                                        LinxSessionManager.writeInput("linx update\r")
+                                    },
+                                    onInstallFirefoxInTerminal = {
+                                        selectedScreen = 0
+                                        LinxSessionManager.writeInput("pkg install firefox\r")
+                                    },
+                                    onSensitivityChange = {
+                                        sensitivity = it
+                                        prefs.edit().putFloat("sensitivity", it).apply()
+                                    },
+                                    onNaturalScrollChange = {
+                                        naturalScroll = it
+                                        prefs.edit().putBoolean("natural_scroll", it).apply()
+                                    },
+                                    onRerunProbe = { refreshProbe() },
+                                    onExportReport = {
+                                        val json = Json { prettyPrint = true }
+                                        probeReport?.let { json.encodeToString(it) } ?: "{}"
+                                    }
+                                )
                             }
                         }
                     }

@@ -440,6 +440,7 @@ Usage:
   linx setup-storage [distro]                   Symlink /sdcard into ~/storage
   linx gpu-probe [distro]                       Show detected GPU hardware & active tier
   linx display-demo [distro]                    Launch X11 Display Demo & Health Check
+  linx update                                   Update Linx CLI & VFS runtime from GitHub
   linx doctor [distro]                          Run full runtime compatibility diagnostics
 
 Login options:
@@ -924,6 +925,37 @@ cmd_login() {
     fi
 }
 
+cmd_update() {
+    local repo_raw="https://raw.githubusercontent.com/arisynn/linx/main"
+    local patch_url="${LINX_UPDATE_URL:-https://github.com/arisynn/linx/releases/latest/download/linx-core-patch.tar.gz}"
+    local prefix_dir="${PREFIX:-/data/data/com.termux/files/usr}"
+    log_info "Updating Linx CLI & runtime libraries from GitHub (arisynn/linx)..."
+    mkdir -p "$prefix_dir/bin" "$prefix_dir/share/linx/distros" "$prefix_dir/lib/linx"
+    curl -fsSL "$repo_raw/cli/linx" -o "$prefix_dir/bin/linx.tmp" && mv -f "$prefix_dir/bin/linx.tmp" "$prefix_dir/bin/linx"
+    chmod 755 "$prefix_dir/bin/linx"
+    if command -v termux-fix-shebang >/dev/null 2>&1; then
+        termux-fix-shebang "$prefix_dir/bin/linx"
+    fi
+    for d in arch debian ubuntu; do
+        curl -fsSL "$repo_raw/cli/distros/${d}.sh" -o "$prefix_dir/share/linx/distros/${d}.sh" || true
+    done
+    local tmp_p
+    tmp_p="$(mktemp -d)"
+    if curl -fsSL "$patch_url" -o "$tmp_p/patch.tar.gz" 2>/dev/null; then
+        tar -xzf "$tmp_p/patch.tar.gz" -C "$tmp_p" 2>/dev/null || true
+        local vfs shm
+        vfs="$(find "$tmp_p" -name 'liblinx_vfs.so' -type f | head -n 1 || true)"
+        shm="$(find "$tmp_p" -name 'libandroid-shmem.so' -type f | head -n 1 || true)"
+        [ -n "$vfs" ] && install -m 755 "$vfs" "$prefix_dir/lib/linx/liblinx_vfs.so"
+        [ -n "$shm" ] && install -m 755 "$shm" "$prefix_dir/lib/linx/libandroid-shmem.so"
+        log_info "Updated VFS runtime libraries from latest GitHub release!"
+    else
+        log_warn "No release core-patch asset found yet; CLI scripts updated cleanly."
+    fi
+    rm -rf "$tmp_p"
+    log_info "Linx update complete!"
+}
+
 cmd_doctor() {
     local distro="${1:-arch}"
     local host
@@ -995,6 +1027,7 @@ case "$SUBCMD" in
         _d="${1:-arch}"
         cmd_login "$_d" -- /usr/bin/linx-display-demo
         ;;
+    update|self-update) cmd_update "$@" ;;
     doctor|diag) cmd_doctor "$@" ;;
     *)
         log_err "Unknown command: $SUBCMD"
