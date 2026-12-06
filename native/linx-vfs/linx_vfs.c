@@ -21,6 +21,7 @@
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/xattr.h>
@@ -993,6 +994,104 @@ int renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpat
     return real_renameat(
         olddirfd, linx_translate_path(oldpath, obuf, sizeof(obuf)),
         newdirfd, linx_translate_path(newpath, nbuf, sizeof(nbuf)));
+}
+
+int renameat2(int olddirfd, const char* oldpath, int newdirfd, const char* newpath, unsigned int flags) {
+    RESOLVE_NEXT(int, renameat2, (int, const char*, int, const char*, unsigned int));
+    char obuf[PATH_MAX], nbuf[PATH_MAX];
+    return real_renameat2(
+        olddirfd, linx_translate_path(oldpath, obuf, sizeof(obuf)),
+        newdirfd, linx_translate_path(newpath, nbuf, sizeof(nbuf)),
+        flags);
+}
+
+int remove(const char* pathname) {
+    RESOLVE_NEXT(int, remove, (const char*));
+    char buf[PATH_MAX];
+    return real_remove(linx_translate_path(pathname, buf, sizeof(buf)));
+}
+
+int mkfifo(const char* pathname, mode_t mode) {
+    RESOLVE_NEXT(int, mkfifo, (const char*, mode_t));
+    char buf[PATH_MAX];
+    return real_mkfifo(linx_translate_path(pathname, buf, sizeof(buf)), mode);
+}
+
+int mkfifoat(int dirfd, const char* pathname, mode_t mode) {
+    RESOLVE_NEXT(int, mkfifoat, (int, const char*, mode_t));
+    char buf[PATH_MAX];
+    return real_mkfifoat(dirfd, linx_translate_path(pathname, buf, sizeof(buf)), mode);
+}
+
+int utimes(const char* filename, const struct timeval times[2]) {
+    RESOLVE_NEXT(int, utimes, (const char*, const struct timeval[2]));
+    char buf[PATH_MAX];
+    return real_utimes(linx_translate_path(filename, buf, sizeof(buf)), times);
+}
+
+int lutimes(const char* filename, const struct timeval times[2]) {
+    RESOLVE_NEXT(int, lutimes, (const char*, const struct timeval[2]));
+    char buf[PATH_MAX];
+    return real_lutimes(linx_translate_path(filename, buf, sizeof(buf)), times);
+}
+
+static int linx_mkostemps_common(char* tmpl, int suffixlen, int flags, int is64) {
+    RESOLVE_NEXT(int, mkostemps, (char*, int, int));
+    RESOLVE_NEXT(int, mkostemps64, (char*, int, int));
+    int (*fn)(char*, int, int) = (is64 && real_mkostemps64) ? real_mkostemps64 : real_mkostemps;
+    if (!tmpl || !fn) {
+        errno = EINVAL;
+        return -1;
+    }
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(tmpl, buf, sizeof(buf));
+    if (p == tmpl) {
+        return fn(tmpl, suffixlen, flags);
+    }
+    char tbuf[PATH_MAX];
+    snprintf(tbuf, sizeof(tbuf), "%s", p);
+    int fd = fn(tbuf, suffixlen, flags);
+    if (fd >= 0) {
+        size_t olen = strlen(tmpl);
+        size_t tlen = strlen(tbuf);
+        size_t tail = (size_t)(suffixlen > 0 ? suffixlen : 0) + 6;
+        if (olen >= tail && tlen >= tail) {
+            memcpy(tmpl + olen - tail, tbuf + tlen - tail, 6);
+        }
+    }
+    return fd;
+}
+
+int mkstemp(char* tmpl) { return linx_mkostemps_common(tmpl, 0, 0, 0); }
+int mkstemp64(char* tmpl) { return linx_mkostemps_common(tmpl, 0, 0, 1); }
+int mkostemp(char* tmpl, int flags) { return linx_mkostemps_common(tmpl, 0, flags, 0); }
+int mkostemp64(char* tmpl, int flags) { return linx_mkostemps_common(tmpl, 0, flags, 1); }
+int mkstemps(char* tmpl, int suffixlen) { return linx_mkostemps_common(tmpl, suffixlen, 0, 0); }
+int mkstemps64(char* tmpl, int suffixlen) { return linx_mkostemps_common(tmpl, suffixlen, 0, 1); }
+int mkostemps(char* tmpl, int suffixlen, int flags) { return linx_mkostemps_common(tmpl, suffixlen, flags, 0); }
+int mkostemps64(char* tmpl, int suffixlen, int flags) { return linx_mkostemps_common(tmpl, suffixlen, flags, 1); }
+
+char* mkdtemp(char* tmpl) {
+    RESOLVE_NEXT(char*, mkdtemp, (char*));
+    if (!tmpl || !real_mkdtemp) {
+        errno = EINVAL;
+        return NULL;
+    }
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(tmpl, buf, sizeof(buf));
+    if (p == tmpl) {
+        return real_mkdtemp(tmpl);
+    }
+    char tbuf[PATH_MAX];
+    snprintf(tbuf, sizeof(tbuf), "%s", p);
+    char* res = real_mkdtemp(tbuf);
+    if (!res) return NULL;
+    size_t olen = strlen(tmpl);
+    size_t tlen = strlen(tbuf);
+    if (olen >= 6 && tlen >= 6) {
+        memcpy(tmpl + olen - 6, tbuf + tlen - 6, 6);
+    }
+    return tmpl;
 }
 
 int chmod(const char* pathname, mode_t mode) {

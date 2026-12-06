@@ -224,6 +224,23 @@ def main() -> int:
                 "aarch64-linux-gnu-gcc", "-O2", "-Wall", "-Wextra", "-Werror",
                 "-Wl,-z,max-page-size=16384",
                 f"-I{dev_sys}/usr/include",
+                f"-I{repo_root / 'native/linx-surface'}",
+                f"-L{dev_sys}/usr/lib",
+                f"-Wl,-rpath-link,{dev_sys}/usr/lib",
+                "-Wl,--allow-shlib-undefined",
+                str(repo_root / "native/linx-surface/linx_display_demo.c"),
+                "-lxcb",
+                "-o", str(patch_root / "usr/bin/linx-display-demo"),
+            ],
+            check=True,
+        )
+        subprocess.run(["aarch64-linux-gnu-strip", str(patch_root / "usr/bin/linx-display-demo")], check=True)
+
+        subprocess.run(
+            [
+                "aarch64-linux-gnu-gcc", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-Wl,-z,max-page-size=16384",
+                f"-I{dev_sys}/usr/include",
                 f"-L{dev_sys}/usr/lib",
                 f"-Wl,-rpath-link,{dev_sys}/usr/lib",
                 # Target libasound resolves its own libc symbols in the Arch runtime.
@@ -329,6 +346,17 @@ def main() -> int:
             if lnk.exists() or lnk.is_symlink():
                 lnk.unlink()
             lnk.symlink_to("linx-open")
+
+        # Bundle unified portable multi-distro CLI inside core patch too
+        cli_src = repo_root / "cli/linx"
+        if cli_src.is_file():
+            dst_cli = patch_root / "usr/bin/linx-distro"
+            shutil.copy2(cli_src, dst_cli)
+            os.chmod(dst_cli, 0o755)
+            distros_dst = patch_root / "usr/share/linx/distros"
+            distros_dst.mkdir(parents=True, exist_ok=True)
+            for plugin in (repo_root / "cli/distros").glob("*.sh"):
+                shutil.copy2(plugin, distros_dst / plugin.name)
 
         apps_dir = patch_root / "usr/share/applications"
         apps_dir.mkdir(parents=True, exist_ok=True)

@@ -106,8 +106,69 @@ EOF
     fi
 }
 
+linx_patch_glibc_seccomp() {
+    local rootfs="$1"
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 - "$rootfs" <<'PYEOF'
+import os, struct, sys
+
+rootfs = sys.argv[1]
+# Android 14-16 seccomp blocks these AArch64 syscalls with SIGSYS:
+# 99=set_robust_list, 282=userfaultfd, 289=pkey_alloc, 293=rseq,
+# 434=pidfd_open, 435=clone3, 436=close_range, 437=openat2, 439=faccessat2, 452=fchmodat2
+# Replacing `svc #0` (0xd4000001) with `movn x0, #37` (0x928004a0 = -38 = -ENOSYS)
+# lets glibc's built-in ENOSYS fallback handle every one of them cleanly without PRoot.
+MOV_X0_ENOSYS = 0x928004a0
+SVC_0 = 0xd4000001
+BLOCKED = {99, 282, 289, 293, 434, 435, 436, 437, 439, 452}
+
+candidates = [
+    "usr/lib/aarch64-linux-gnu/libc.so.6",
+    "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+    "lib/aarch64-linux-gnu/libc.so.6",
+    "lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+    "usr/lib/libc.so.6",
+    "usr/lib/ld-linux-aarch64.so.1",
+]
+seen = set()
+for rel in candidates:
+    p = os.path.join(rootfs, rel)
+    if not os.path.exists(p):
+        continue
+    rp = os.path.realpath(p)
+    if rp in seen or not os.path.isfile(rp):
+        continue
+    seen.add(rp)
+    try:
+        data = bytearray(open(rp, "rb").read())
+    except OSError:
+        continue
+    changed = False
+    for i in range(0, len(data) - 4, 4):
+        insn, = struct.unpack_from("<I", data, i)
+        if insn == SVC_0:
+            for back in range(1, 12):
+                if i - back * 4 < 0:
+                    break
+                prev, = struct.unpack_from("<I", data, i - back * 4)
+                if (prev & 0x7fe0001f) == 0x52800008:  # movz w8/x8, #imm16
+                    nr = (prev >> 5) & 0xffff
+                    if nr in BLOCKED:
+                        struct.pack_into("<I", data, i, MOV_X0_ENOSYS)
+                        changed = True
+                    break
+    if changed:
+        tmp = rp + ".linx_seccomp_tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, os.stat(rp).st_mode)
+        os.replace(tmp, rp)
+PYEOF
+}
+
 linx_bootstrap_debian_family() {
     local rootfs="$1"
+    linx_patch_glibc_seccomp "$rootfs"
 
     # Non-root apt/dpkg configuration
     cat > "$rootfs/etc/apt/apt.conf.d/99linx.conf" <<'EOF'
@@ -378,6 +439,7 @@ Usage:
   linx remove <distro>                          Remove an installed distro
   linx setup-storage [distro]                   Symlink /sdcard into ~/storage
   linx gpu-probe [distro]                       Show detected GPU hardware & active tier
+  linx display-demo [distro]                    Launch X11 Display Demo & Health Check
   linx doctor [distro]                          Run full runtime compatibility diagnostics
 
 Login options:
@@ -422,6 +484,71 @@ cmd_list() {
     fi
 }
 
+extract_rootfs_safe() {
+    local archive="$1"
+    local dest="$2"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$archive" "$dest" <<'PYEOF'
+import os, shutil, sys, tarfile
+
+archive, dest = sys.argv[1], sys.argv[2]
+hardlinks = []
+
+def safe_join(base, member_name):
+    rel = member_name.lstrip("./")
+    if not rel:
+        return base
+    out = os.path.normpath(os.path.join(base, rel))
+    if out != base and not out.startswith(base + os.sep):
+        raise RuntimeError(f"Unsafe tar path: {member_name}")
+    return out
+
+with tarfile.open(archive, "r:*") as tf:
+    for m in tf.getmembers():
+        rel = m.name.lstrip("./")
+        if not rel or rel == "dev" or rel.startswith("dev/"):
+            continue
+        if m.isdev():
+            continue
+        target = safe_join(dest, m.name)
+        parent = os.path.dirname(target)
+        os.makedirs(parent, exist_ok=True)
+        if m.isdir():
+            os.makedirs(target, exist_ok=True)
+        elif m.issym():
+            if os.path.lexists(target):
+                os.unlink(target)
+            os.symlink(m.linkname, target)
+        elif m.islnk():
+            hardlinks.append((target, safe_join(dest, m.linkname), m.mode))
+        elif m.isfile():
+            if os.path.lexists(target):
+                os.unlink(target)
+            with tf.extractfile(m) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst, 65536)
+            mode = (m.mode & 0o777) | 0o600
+            if m.mode & 0o111:
+                mode |= 0o100
+            os.chmod(target, mode)
+
+for target, src, mode in hardlinks:
+    if os.path.lexists(target):
+        os.unlink(target)
+    if os.path.isfile(src):
+        shutil.copy2(src, target)
+    elif os.path.islink(src):
+        os.symlink(os.readlink(src), target)
+PYEOF
+        return $?
+    fi
+    if command -v proot >/dev/null 2>&1; then
+        proot --link2symlink tar --no-same-owner --no-same-permissions \
+            --exclude='./dev/*' --exclude='dev/*' -xf "$archive" -C "$dest"
+        return $?
+    fi
+    tar --no-same-owner --no-same-permissions --exclude='./dev/*' --exclude='dev/*' -xf "$archive" -C "$dest"
+}
+
 cmd_install() {
     local distro="${1:-}"
     local force=0
@@ -453,9 +580,21 @@ cmd_install() {
     fi
 
     local archive="$LINX_CACHE_DIR/${distro}-${fname}"
-    log_info "Downloading $url ..."
-    curl -fL --progress-bar -o "$archive.part" "$url"
-    mv -f "$archive.part" "$archive"
+    local need_download=1
+    if [ -f "$archive" ] && [ -n "$sha" ]; then
+        local cached_sha
+        cached_sha="$(sha256sum "$archive" | awk '{print $1}')"
+        if [ "$cached_sha" = "$sha" ]; then
+            log_info "Using verified cached archive: $archive"
+            need_download=0
+        fi
+    fi
+
+    if [ "$need_download" -eq 1 ]; then
+        log_info "Downloading $url ..."
+        curl -fL --progress-bar -o "$archive.part" "$url"
+        mv -f "$archive.part" "$archive"
+    fi
 
     if [ -n "$sha" ]; then
         log_info "Verifying SHA-256 checksum..."
@@ -475,16 +614,12 @@ cmd_install() {
     fi
     mkdir -p "$dest"
 
-    log_info "Extracting rootfs into $dest (non-root safe)..."
-    tar --no-same-owner --no-same-permissions --delay-directory-restore \
-        --exclude='./dev/*' --exclude='dev/*' \
-        -xf "$archive" -C "$dest" 2>/dev/null || \
-    tar --no-same-owner --no-same-permissions \
-        --exclude='./dev/*' --exclude='dev/*' \
-        -xf "$archive" -C "$dest"
+    log_info "Extracting rootfs into $dest (non-root & Android hardlink safe)..."
+    extract_rootfs_safe "$archive" "$dest"
     chmod -R u+rX "$dest" 2>/dev/null || true
 
     sync_runtime_libs_into_rootfs "$dest"
+    linx_patch_glibc_seccomp "$dest"
     distro_bootstrap "$dest"
     rm -f "$archive"
 
@@ -627,6 +762,22 @@ cmd_login() {
 
     local host
     host="$(detect_host)"
+
+    # Auto-ensure glibc seccomp safety (handles apt upgrade of libc6 automatically)
+    local _libc_marker="$rootfs/.linx_libc_mtime"
+    local _libc_file=""
+    for _c in "$rootfs/usr/lib/aarch64-linux-gnu/libc.so.6" "$rootfs/usr/lib/libc.so.6"; do
+        [ -f "$_c" ] && { _libc_file="$_c"; break; }
+    done
+    if [ -n "$_libc_file" ]; then
+        local _cur_mtime _old_mtime=""
+        _cur_mtime="$(stat -c '%Y' "$_libc_file" 2>/dev/null || echo 0)"
+        [ -f "$_libc_marker" ] && _old_mtime="$(cat "$_libc_marker" 2>/dev/null || true)"
+        if [ "$_cur_mtime" != "$_old_mtime" ]; then
+            linx_patch_glibc_seccomp "$rootfs"
+            stat -c '%Y' "$_libc_file" > "$_libc_marker" 2>/dev/null || true
+        fi
+    fi
 
     # Ensure core dirs and DNS exist
     mkdir -p "$rootfs/tmp" "$rootfs/run" "$rootfs/root" "$rootfs/home/linx"
@@ -840,6 +991,10 @@ case "$SUBCMD" in
     remove|rm|uninstall) cmd_remove "$@" ;;
     setup-storage) cmd_setup_storage "$@" ;;
     gpu-probe|gpu) cmd_gpu_probe "$@" ;;
+    display-demo|demo)
+        _d="${1:-arch}"
+        cmd_login "$_d" -- /usr/bin/linx-display-demo
+        ;;
     doctor|diag) cmd_doctor "$@" ;;
     *)
         log_err "Unknown command: $SUBCMD"
