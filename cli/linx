@@ -37,6 +37,7 @@ find_runtime_lib_dir() {
         "${LINX_RUNTIME_LIB:-}" \
         "$LINX_SCRIPT_DIR/../lib/linx" \
         "$LINX_STATE_DIR/lib" \
+        "${LINX_ROOTFS:+$LINX_ROOTFS/usr/lib}" \
         "${rootfs:+$rootfs/usr/lib}" \
         "$HOME/linx-rootfs/usr/lib"; do
         if [ -n "$cand" ] && [ -r "$cand/liblinx_vfs.so" ]; then
@@ -305,6 +306,24 @@ sync_runtime_libs_into_rootfs() {
         if [ "$rt_dir" != "$rootfs/usr/lib" ]; then
             cp -f "$rt_dir/liblinx_vfs.so" "$rootfs/usr/lib/liblinx_vfs.so" 2>/dev/null || true
             [ -f "$rt_dir/libandroid-shmem.so" ] && cp -f "$rt_dir/libandroid-shmem.so" "$rootfs/usr/lib/libandroid-shmem.so" 2>/dev/null || true
+            if [ -f "$rt_dir/alsa-lib/libasound_module_pcm_linx.so" ]; then
+                mkdir -p "$rootfs/usr/lib/alsa-lib"
+                cp -f "$rt_dir/alsa-lib/libasound_module_pcm_linx.so" "$rootfs/usr/lib/alsa-lib/" 2>/dev/null || true
+            fi
+        fi
+        # When running inside Linx APK, also mirror startx/stopx/linx-wm/linx-x11-start into the guest distro
+        local host_root="${LINX_ROOTFS:-}"
+        if [ -n "$host_root" ] && [ "$host_root" != "$rootfs" ] && [ -d "$host_root/usr/bin" ]; then
+            mkdir -p "$rootfs/usr/bin" "$rootfs/etc"
+            local tool
+            for tool in startx stopx linx-x11-start linx-wm linx-display-demo linx-ctl linx linx-open linx-audio-check; do
+                if [ -x "$host_root/usr/bin/$tool" ] && [ ! -e "$rootfs/usr/bin/$tool" ]; then
+                    cp -f "$host_root/usr/bin/$tool" "$rootfs/usr/bin/$tool" 2>/dev/null || true
+                    chmod 755 "$rootfs/usr/bin/$tool" 2>/dev/null || true
+                fi
+            done
+            [ -f "$host_root/etc/asound.conf" ] && [ ! -f "$rootfs/etc/asound.conf" ] && \
+                cp -f "$host_root/etc/asound.conf" "$rootfs/etc/asound.conf" 2>/dev/null || true
         fi
     fi
 }
@@ -760,6 +779,7 @@ cmd_login() {
         log_err "liblinx_vfs.so not found! Run install-termux.sh or copy liblinx_vfs.so into $LINX_STATE_DIR/lib."
         return 1
     }
+    sync_runtime_libs_into_rootfs "$rootfs"
 
     local host
     host="$(detect_host)"

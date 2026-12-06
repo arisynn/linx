@@ -10,6 +10,7 @@ on:
       - 'android/**'
       - 'native/**'
       - 'rootfs/**'
+      - 'cli/**'
       - 'build-scripts/build-core-patch.py'
       - '.github/workflows/build-apk.yml'
   pull_request:
