@@ -1,0 +1,849 @@
+#!/usr/bin/env bash
+# Linx — PRoot-free Modular Linux Runtime CLI for Android ARM64 (Termux & Linx APK)
+set -euo pipefail
+
+LINX_CLI_VERSION="2.0.0-alpha1"
+
+# Resolve script directory (following symlinks)
+_SELF="${BASH_SOURCE[0]}"
+while [ -L "$_SELF" ]; do
+    _DIR="$(cd -P "$(dirname "$_SELF")" && pwd)"
+    _SELF="$(readlink "$_SELF")"
+    [[ "$_SELF" != /* ]] && _SELF="$_DIR/$_SELF"
+done
+LINX_SCRIPT_DIR="$(cd -P "$(dirname "$_SELF")" && pwd)"
+
+# Portable directories (zero hardcoded dev.linx.app paths)
+LINX_STATE_DIR="${LINX_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/linx}"
+LINX_DISTROS_DIR="${LINX_DISTROS_DIR:-$LINX_STATE_DIR/distros}"
+LINX_CACHE_DIR="${LINX_CACHE_DIR:-$LINX_STATE_DIR/cache}"
+
+# Locate distro plugins directory
+if [ -n "${LINX_PLUGINS_DIR:-}" ] && [ -d "$LINX_PLUGINS_DIR" ]; then
+    :
+elif [ -d "$LINX_SCRIPT_DIR/distros" ]; then
+    LINX_PLUGINS_DIR="$LINX_SCRIPT_DIR/distros"
+elif [ -d "$LINX_SCRIPT_DIR/../share/linx/distros" ]; then
+    LINX_PLUGINS_DIR="$(cd "$LINX_SCRIPT_DIR/../share/linx/distros" && pwd)"
+else
+    LINX_PLUGINS_DIR="$LINX_STATE_DIR/distros-plugins"
+fi
+
+# Locate runtime shared libraries (liblinx_vfs.so, libandroid-shmem.so)
+find_runtime_lib_dir() {
+    local rootfs="${1:-}"
+    local cand
+    for cand in \
+        "${LINX_RUNTIME_LIB:-}" \
+        "$LINX_SCRIPT_DIR/../lib/linx" \
+        "$LINX_STATE_DIR/lib" \
+        "${rootfs:+$rootfs/usr/lib}" \
+        "$HOME/linx-rootfs/usr/lib"; do
+        if [ -n "$cand" ] && [ -r "$cand/liblinx_vfs.so" ]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Detect host environment: termux | apk | generic
+detect_host() {
+    if [ -n "${LINX_AUDIO_SOCK:-}" ] || [ "${LINX_HOST:-}" = "apk" ]; then
+        printf 'apk\n'
+    elif [ -n "${TERMUX_VERSION:-}" ] || [ -d "/data/data/com.termux/files/usr" ]; then
+        printf 'termux\n'
+    else
+        printf 'generic\n'
+    fi
+}
+
+log_info() { printf '[linx] %s\n' "$*"; }
+log_warn() { printf '[linx] WARN: %s\n' "$*" >&2; }
+log_err()  { printf '[linx] ERROR: %s\n' "$*" >&2; }
+
+# ---------------------------------------------------------------------------
+# Shared distro helpers (called by cli/distros/*.sh)
+# ---------------------------------------------------------------------------
+
+linx_resolve_lxc_image() {
+    local key="$1"
+    local base="https://images.linuxcontainers.org"
+    local line
+    line=$(curl -fsSL "$base/meta/1.0/index-system" | grep -E "^${key};" | tail -n 1 || true)
+    if [ -z "$line" ]; then
+        log_err "Could not find LXC image index entry for: $key"
+        return 1
+    fi
+    local path
+    path=$(printf '%s' "$line" | awk -F';' '{print $NF}')
+    local url="${base}${path}rootfs.tar.xz"
+    local sha=""
+    sha=$(curl -fsSL "${base}${path}SHA256SUMS" 2>/dev/null | awk '$2 == "rootfs.tar.xz" || $2 == "./rootfs.tar.xz" {print $1; exit}' || true)
+    printf '%s\t%s\t%s\n' "$url" "$sha" "rootfs.tar.xz"
+}
+
+linx_write_common_etc() {
+    local rootfs="$1"
+    local hostname_val="${2:-linx}"
+
+    cat > "$rootfs/etc/resolv.conf" <<'EOF'
+nameserver 1.1.1.1
+nameserver 8.8.8.8
+EOF
+    cat > "$rootfs/etc/hosts" <<EOF
+127.0.0.1 localhost $hostname_val
+::1 localhost ip6-localhost ip6-loopback
+EOF
+    printf '%s\n' "$hostname_val" > "$rootfs/etc/hostname"
+
+    if [ ! -s "$rootfs/etc/machine-id" ]; then
+        if [ -r /proc/sys/kernel/random/uuid ]; then
+            tr -d '-' < /proc/sys/kernel/random/uuid > "$rootfs/etc/machine-id"
+        else
+            printf '0123456789abcdef0123456789abcdef\n' > "$rootfs/etc/machine-id"
+        fi
+    fi
+}
+
+linx_bootstrap_debian_family() {
+    local rootfs="$1"
+
+    # Non-root apt/dpkg configuration
+    cat > "$rootfs/etc/apt/apt.conf.d/99linx.conf" <<'EOF'
+APT::Sandbox::User "root";
+Acquire::Check-Valid-Until "false";
+DPkg::Options {
+   "--force-unsafe-io";
+   "--force-overwrite";
+};
+EOF
+    cat > "$rootfs/etc/dpkg/dpkg.cfg.d/99linx" <<'EOF'
+force-unsafe-io
+EOF
+
+    # Prevent postinst scripts from hanging on systemd/invoke-rc.d
+    cat > "$rootfs/usr/sbin/policy-rc.d" <<'EOF'
+#!/bin/sh
+exit 101
+EOF
+    chmod 755 "$rootfs/usr/sbin/policy-rc.d"
+
+    # Wrap static ldconfig so it runs natively with -r "$LINX_ROOTFS" (no PRoot required!)
+    local ldcfg
+    for ldcfg in "$rootfs/usr/sbin/ldconfig" "$rootfs/sbin/ldconfig"; do
+        if [ -f "$ldcfg" ] && [ ! -L "$ldcfg" ]; then
+            # Check if it's an ELF binary (not already our shell wrapper)
+            local magic
+            magic=$(dd if="$ldcfg" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)
+            if [ "$magic" = "7f454c46" ]; then
+                mv -f "$ldcfg" "${ldcfg}.real"
+                cat > "$ldcfg" <<'EOF'
+#!/bin/sh
+ROOT="${LINX_ROOTFS:-/}"
+if [ -x /usr/sbin/ldconfig.real ]; then
+    exec /usr/sbin/ldconfig.real -r "$ROOT" "$@" 2>/dev/null || exit 0
+elif [ -x /sbin/ldconfig.real ]; then
+    exec /sbin/ldconfig.real -r "$ROOT" "$@" 2>/dev/null || exit 0
+fi
+exit 0
+EOF
+                chmod 755 "$ldcfg"
+            fi
+        fi
+    done
+
+    # Also patch existing Debian shell wrapper if it calls /sbin/ldconfig.real without -r
+    for ldcfg in "$rootfs/usr/sbin/ldconfig" "$rootfs/sbin/ldconfig"; do
+        if [ -f "$ldcfg" ] && [ ! -L "$ldcfg" ] && grep -q 'ldconfig\.real' "$ldcfg" 2>/dev/null && ! grep -q 'LINX_ROOTFS' "$ldcfg" 2>/dev/null; then
+            cat > "$ldcfg" <<'EOF'
+#!/bin/sh
+ROOT="${LINX_ROOTFS:-/}"
+if [ -x /usr/sbin/ldconfig.real ]; then
+    exec /usr/sbin/ldconfig.real -r "$ROOT" "$@" 2>/dev/null || exit 0
+elif [ -x /sbin/ldconfig.real ]; then
+    exec /sbin/ldconfig.real -r "$ROOT" "$@" 2>/dev/null || exit 0
+fi
+exit 0
+EOF
+            chmod 755 "$ldcfg"
+        fi
+    done
+
+    # Ensure linx user exists
+    if [ -f "$rootfs/etc/passwd" ] && ! grep -q '^linx:' "$rootfs/etc/passwd"; then
+        echo "linx:x:1000:1000:Linx User:/home/linx:/bin/bash" >> "$rootfs/etc/passwd"
+    fi
+    if [ -f "$rootfs/etc/group" ] && ! grep -q '^linx:' "$rootfs/etc/group"; then
+        echo "linx:x:1000:" >> "$rootfs/etc/group"
+    fi
+
+    # Fix apt partial dir permissions
+    chmod 755 "$rootfs/var/lib/apt/lists/partial" "$rootfs/var/cache/apt/archives/partial" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# Loader / Library / GPU / Display / Audio Resolution
+# ---------------------------------------------------------------------------
+
+resolve_rootfs_loader() {
+    local rootfs="$1"
+    local rel target
+    for rel in \
+        "lib/ld-linux-aarch64.so.1" \
+        "usr/lib/ld-linux-aarch64.so.1" \
+        "lib/aarch64-linux-gnu/ld-linux-aarch64.so.1" \
+        "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"; do
+        local p="$rootfs/$rel"
+        if [ -x "$p" ]; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+        # Handle absolute symlink inside rootfs (e.g. /lib/ld-linux-aarch64.so.1 -> /lib/aarch64-linux-gnu/...)
+        if [ -L "$p" ]; then
+            target="$(readlink "$p")"
+            if [[ "$target" == /* ]] && [ -x "$rootfs$target" ]; then
+                printf '%s\n' "$rootfs$target"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+resolve_distro_path() {
+    local name="$1"
+    if [ -d "$LINX_DISTROS_DIR/$name" ] || [ -L "$LINX_DISTROS_DIR/$name" ]; then
+        readlink -f "$LINX_DISTROS_DIR/$name"
+        return 0
+    fi
+    # Auto-detect legacy ~/linx-rootfs as "arch" if not explicitly imported yet
+    if [ "$name" = "arch" ] && [ -d "$HOME/linx-rootfs/usr" ]; then
+        printf '%s\n' "$HOME/linx-rootfs"
+        return 0
+    fi
+    return 1
+}
+
+load_distro_plugin() {
+    local name="$1"
+    local plugin="$LINX_PLUGINS_DIR/${name}.sh"
+    if [ ! -f "$plugin" ]; then
+        log_err "Unknown distro '$name'. Run 'linx list' to see supported distros."
+        return 1
+    fi
+    # shellcheck disable=SC1090
+    source "$plugin"
+}
+
+sync_runtime_libs_into_rootfs() {
+    local rootfs="$1"
+    local rt_dir
+    if rt_dir="$(find_runtime_lib_dir "$rootfs" 2>/dev/null)"; then
+        mkdir -p "$rootfs/usr/lib"
+        if [ "$rt_dir" != "$rootfs/usr/lib" ]; then
+            cp -f "$rt_dir/liblinx_vfs.so" "$rootfs/usr/lib/liblinx_vfs.so" 2>/dev/null || true
+            [ -f "$rt_dir/libandroid-shmem.so" ] && cp -f "$rt_dir/libandroid-shmem.so" "$rootfs/usr/lib/libandroid-shmem.so" 2>/dev/null || true
+        fi
+    fi
+}
+
+setup_storage_links() {
+    local rootfs="$1"
+    local user_home="$2"
+    local shared=""
+    for cand in "/storage/emulated/0" "/sdcard" "$HOME/storage/shared"; do
+        if [ -d "$cand" ]; then
+            shared="$cand"
+            break
+        fi
+    done
+    [ -z "$shared" ] && return 0
+    mkdir -p "$user_home/storage"
+    ln -sfn "$shared" "$user_home/storage/shared"
+    [ -d "$shared/Download" ] && ln -sfn "$shared/Download" "$user_home/storage/downloads"
+    [ -d "$shared/Music" ]    && ln -sfn "$shared/Music"    "$user_home/storage/music"
+    [ -d "$shared/Pictures" ] && ln -sfn "$shared/Pictures" "$user_home/storage/pictures"
+    [ -d "$shared/DCIM" ]     && ln -sfn "$shared/DCIM"     "$user_home/storage/dcim"
+}
+
+# Tiered GPU Engine (Milestone 4 — ZERO SwiftShader!)
+# Outputs shell exports for the selected tier
+resolve_gpu_tier() {
+    local rootfs="$1"
+    local req="${2:-${LINX_GPU:-auto}}"
+    local has_kgsl=0 has_turnip_icd=0 has_virgl=0 has_lvp_icd=0
+    local turnip_icd="" lvp_icd=""
+
+    [ -r /dev/kgsl-3d0 ] && has_kgsl=1
+    for f in \
+        "$rootfs/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json" \
+        "$rootfs/usr/share/vulkan/icd.d/freedreno_icd.json"; do
+        if [ -f "$f" ]; then
+            has_turnip_icd=1
+            turnip_icd="${f#"$rootfs"}"
+            break
+        fi
+    done
+    command -v virgl_test_server_android >/dev/null 2>&1 && has_virgl=1
+    for f in \
+        "$rootfs/usr/share/vulkan/icd.d/lvp_icd.aarch64.json" \
+        "$rootfs/usr/share/vulkan/icd.d/lvp_icd.json"; do
+        if [ -f "$f" ]; then
+            has_lvp_icd=1
+            lvp_icd="${f#"$rootfs"}"
+            break
+        fi
+    done
+
+    local tier="$req"
+    if [ "$tier" = "auto" ]; then
+        if [ "$has_kgsl" -eq 1 ] && [ "$has_turnip_icd" -eq 1 ]; then
+            tier="turnip"
+        elif [ "$has_virgl" -eq 1 ]; then
+            tier="virgl"
+        else
+            tier="llvmpipe"
+        fi
+    fi
+
+    printf 'LINX_GPU_TIER=%s\n' "$tier"
+    printf 'LINX_GPU_KGSL=%s\n' "$has_kgsl"
+    printf 'LINX_GPU_TURNIP_ICD=%s\n' "$turnip_icd"
+    printf 'LINX_GPU_VIRGL_HOST=%s\n' "$has_virgl"
+    printf 'LINX_GPU_LVP_ICD=%s\n' "$lvp_icd"
+}
+
+ensure_virgl_server() {
+    local rootfs="$1"
+    local sock="$rootfs/tmp/.virgl_test"
+    if ! command -v virgl_test_server_android >/dev/null 2>&1; then
+        return 1
+    fi
+    if ! pgrep -f "virgl_test_server_android.*${sock}" >/dev/null 2>&1; then
+        rm -f "$sock"
+        nohup virgl_test_server_android --use-egl-surfaceless --socket-path "$sock" >/dev/null 2>&1 &
+        sleep 0.25
+    fi
+}
+
+setup_display_adapter() {
+    local rootfs="$1"
+    local host="$2"
+    mkdir -p "$rootfs/tmp" "$rootfs/tmp/runtime-linx"
+    chmod 1777 "$rootfs/tmp" 2>/dev/null || true
+    chmod 700 "$rootfs/tmp/runtime-linx" 2>/dev/null || true
+
+    if [ "$host" = "termux" ]; then
+        local tx11_dir="${PREFIX:-/data/data/com.termux/files/usr}/tmp/.X11-unix"
+        if [ -d "$tx11_dir" ]; then
+            # Replace empty dir or stale symlink so /tmp/.X11-unix points straight to Termux:X11
+            if [ -L "$rootfs/tmp/.X11-unix" ] || [ ! -e "$rootfs/tmp/.X11-unix" ]; then
+                ln -sfn "$tx11_dir" "$rootfs/tmp/.X11-unix"
+            elif [ -d "$rootfs/tmp/.X11-unix" ]; then
+                rm -rf "$rootfs/tmp/.X11-unix" 2>/dev/null || true
+                ln -sfn "$tx11_dir" "$rootfs/tmp/.X11-unix"
+            fi
+        fi
+    fi
+}
+
+setup_audio_adapter() {
+    local host="$1"
+    if [ "$host" = "termux" ]; then
+        if command -v pulseaudio >/dev/null 2>&1; then
+            if ! pulseaudio --check 2>/dev/null; then
+                pulseaudio --start \
+                    --load="module-native-protocol-tcp auth-ip-acl=127.0.0.1 auth-anonymous=1" \
+                    --exit-idle-time=-1 >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Subcommands
+# ---------------------------------------------------------------------------
+
+cmd_help() {
+    cat <<EOF
+Linx v${LINX_CLI_VERSION} — PRoot-free Modular Linux Runtime for Android ARM64
+
+Usage:
+  linx list                                     List available & installed distros
+  linx install <distro> [--force]               Download, verify & bootstrap a distro
+  linx import <name> <tarball|dir> [--type T]   Import local tarball or adopt existing rootfs
+  linx login <distro> [options] [-- <cmd...>]   Enter a distro (PRoot-free ld-linux + VFS)
+  linx run <distro> <cmd...>                    Run a single command inside a distro
+  linx remove <distro>                          Remove an installed distro
+  linx setup-storage [distro]                   Symlink /sdcard into ~/storage
+  linx gpu-probe [distro]                       Show detected GPU hardware & active tier
+  linx doctor [distro]                          Run full runtime compatibility diagnostics
+
+Login options:
+  --user <name>          Login as user (default: root with LINX_FAKEROOT=1; use 'linx' for non-root)
+  --isolated             Do not mount/link Android /sdcard storage or host Termux PATH
+  --gpu <tier>           GPU tier: auto | turnip | virgl | llvmpipe (no SwiftShader)
+  --no-x11               Skip X11 display bridge setup
+  --no-audio             Skip PulseAudio / AAudio bridge setup
+EOF
+}
+
+cmd_list() {
+    printf "%-12s %-28s %-10s %s\n" "DISTRO" "NAME" "STATUS" "PATH"
+    printf "%-12s %-28s %-10s %s\n" "------" "----" "------" "----"
+    local seen=""
+    if [ -d "$LINX_PLUGINS_DIR" ]; then
+        local f
+        for f in "$LINX_PLUGINS_DIR"/*.sh; do
+            [ -f "$f" ] || continue
+            DISTRO_ID="" DISTRO_NAME="" DISTRO_EST_SIZE_MB=""
+            # shellcheck disable=SC1090
+            source "$f"
+            seen="$seen $DISTRO_ID "
+            local p="" status="available"
+            if p="$(resolve_distro_path "$DISTRO_ID" 2>/dev/null)"; then
+                status="installed"
+            else
+                p="(~${DISTRO_EST_SIZE_MB:-?} MB)"
+            fi
+            printf "%-12s %-28s %-10s %s\n" "$DISTRO_ID" "$DISTRO_NAME" "$status" "$p"
+        done
+    fi
+    # Also list any custom imported distros
+    if [ -d "$LINX_DISTROS_DIR" ]; then
+        local d name
+        for d in "$LINX_DISTROS_DIR"/*; do
+            [ -e "$d" ] || continue
+            name="$(basename "$d")"
+            case "$seen" in *" $name "*) continue ;; esac
+            printf "%-12s %-28s %-10s %s\n" "$name" "Custom Linux Rootfs" "installed" "$(readlink -f "$d")"
+        done
+    fi
+}
+
+cmd_install() {
+    local distro="${1:-}"
+    local force=0
+    shift || true
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --force|-f) force=1 ;;
+            *) log_err "Unknown option: $1"; return 1 ;;
+        esac
+        shift
+    done
+    [ -n "$distro" ] || { log_err "Usage: linx install <distro>"; return 1; }
+
+    load_distro_plugin "$distro"
+    local dest="$LINX_DISTROS_DIR/$distro"
+    if [ -e "$dest" ] && [ "$force" -eq 0 ]; then
+        log_err "Distro '$distro' is already installed at $dest (use --force to reinstall)."
+        return 1
+    fi
+
+    mkdir -p "$LINX_DISTROS_DIR" "$LINX_CACHE_DIR"
+    log_info "Resolving official ARM64 image for $DISTRO_NAME..."
+    local resolved url sha fname
+    resolved="$(distro_resolve_download)"
+    IFS=$'\t' read -r url sha fname <<< "$resolved"
+    if [ -z "$url" ]; then
+        log_err "Failed to resolve download URL for $distro."
+        return 1
+    fi
+
+    local archive="$LINX_CACHE_DIR/${distro}-${fname}"
+    log_info "Downloading $url ..."
+    curl -fL --progress-bar -o "$archive.part" "$url"
+    mv -f "$archive.part" "$archive"
+
+    if [ -n "$sha" ]; then
+        log_info "Verifying SHA-256 checksum..."
+        local got
+        got="$(sha256sum "$archive" | awk '{print $1}')"
+        if [ "$got" != "$sha" ]; then
+            log_err "SHA-256 mismatch! Expected $sha, got $got"
+            rm -f "$archive"
+            return 1
+        fi
+        log_info "Checksum verified OK."
+    fi
+
+    if [ -e "$dest" ]; then
+        chmod -R u+w "$dest" 2>/dev/null || true
+        rm -rf "$dest"
+    fi
+    mkdir -p "$dest"
+
+    log_info "Extracting rootfs into $dest (non-root safe)..."
+    tar --no-same-owner --no-same-permissions --delay-directory-restore \
+        --exclude='./dev/*' --exclude='dev/*' \
+        -xf "$archive" -C "$dest" 2>/dev/null || \
+    tar --no-same-owner --no-same-permissions \
+        --exclude='./dev/*' --exclude='dev/*' \
+        -xf "$archive" -C "$dest"
+    chmod -R u+rX "$dest" 2>/dev/null || true
+
+    sync_runtime_libs_into_rootfs "$dest"
+    distro_bootstrap "$dest"
+    rm -f "$archive"
+
+    log_info "Installed $DISTRO_NAME cleanly! Enter with: linx login $distro"
+}
+
+cmd_import() {
+    local name="${1:-}"
+    local src="${2:-}"
+    local dtype=""
+    shift 2 || { log_err "Usage: linx import <name> <tarball|dir> [--type arch|debian|ubuntu]"; return 1; }
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --type|--distro) dtype="${2:-}"; shift ;;
+            *) log_err "Unknown option: $1"; return 1 ;;
+        esac
+        shift
+    done
+    [ -n "$name" ] && [ -n "$src" ] || { log_err "Usage: linx import <name> <tarball|dir>"; return 1; }
+    mkdir -p "$LINX_DISTROS_DIR"
+    local dest="$LINX_DISTROS_DIR/$name"
+
+    if [ -d "$src" ]; then
+        local real_src
+        real_src="$(readlink -f "$src")"
+        ln -sfn "$real_src" "$dest"
+        sync_runtime_libs_into_rootfs "$real_src"
+        log_info "Adopted existing rootfs '$real_src' as distro '$name'."
+    elif [ -f "$src" ]; then
+        rm -rf "$dest"
+        mkdir -p "$dest"
+        log_info "Extracting $src -> $dest ..."
+        tar --no-same-owner --no-same-permissions --exclude='./dev/*' --exclude='dev/*' -xf "$src" -C "$dest"
+        sync_runtime_libs_into_rootfs "$dest"
+        if [ -n "$dtype" ] && [ -f "$LINX_PLUGINS_DIR/${dtype}.sh" ]; then
+            load_distro_plugin "$dtype"
+            distro_bootstrap "$dest"
+        elif [ -f "$LINX_PLUGINS_DIR/${name}.sh" ]; then
+            load_distro_plugin "$name"
+            distro_bootstrap "$dest"
+        else
+            linx_write_common_etc "$dest" "$name"
+        fi
+        log_info "Imported '$name' cleanly! Enter with: linx login $name"
+    else
+        log_err "Source not found: $src"
+        return 1
+    fi
+}
+
+cmd_remove() {
+    local name="${1:-}"
+    [ -n "$name" ] || { log_err "Usage: linx remove <distro>"; return 1; }
+    local dest="$LINX_DISTROS_DIR/$name"
+    if [ -L "$dest" ]; then
+        rm -f "$dest"
+        log_info "Removed distro link '$name' (external directory untouched)."
+    elif [ -d "$dest" ]; then
+        chmod -R u+w "$dest" 2>/dev/null || true
+        rm -rf "$dest"
+        log_info "Removed distro '$name'."
+    else
+        log_err "Distro '$name' is not installed."
+        return 1
+    fi
+}
+
+cmd_setup_storage() {
+    local name="${1:-arch}"
+    local rootfs
+    rootfs="$(resolve_distro_path "$name")" || { log_err "Distro '$name' not installed."; return 1; }
+    setup_storage_links "$rootfs" "$rootfs/root"
+    setup_storage_links "$rootfs" "$rootfs/home/linx"
+    log_info "Storage symlinks ready under /root/storage and /home/linx/storage for '$name'."
+}
+
+cmd_gpu_probe() {
+    local name="${1:-arch}"
+    local rootfs=""
+    rootfs="$(resolve_distro_path "$name" 2>/dev/null || true)"
+    local host
+    host="$(detect_host)"
+    echo "Host: $host"
+    if [ -n "$rootfs" ]; then
+        eval "$(resolve_gpu_tier "$rootfs" "${LINX_GPU:-auto}")"
+        echo "Distro: $name ($rootfs)"
+        echo "Tier 1 (Adreno Turnip+Zink): /dev/kgsl-3d0=$([ "$LINX_GPU_KGSL" -eq 1 ] && echo OK || echo missing), ICD=${LINX_GPU_TURNIP_ICD:-missing}"
+        echo "Tier 2 (Cross-GPU VirGL):    virgl_test_server_android=$([ "$LINX_GPU_VIRGL_HOST" -eq 1 ] && echo OK || echo not-installed)"
+        echo "Tier 3 (Safe Software):      Mesa llvmpipe (ICD=${LINX_GPU_LVP_ICD:-software-gl}), SwiftShader=DISABLED"
+        echo "Selected GPU Tier:           $LINX_GPU_TIER"
+    else
+        echo "Tier 1 (/dev/kgsl-3d0):      $([ -r /dev/kgsl-3d0 ] && echo OK || echo missing)"
+        echo "Tier 2 (VirGL host server):  $(command -v virgl_test_server_android >/dev/null 2>&1 && echo OK || echo not-installed)"
+        echo "Tier 3 (Safe Software):      Mesa llvmpipe (SwiftShader=DISABLED)"
+    fi
+}
+
+cmd_login() {
+    local distro="${1:-}"
+    [ -n "$distro" ] || { log_err "Usage: linx login <distro> [options] [-- <cmd...>]"; return 1; }
+    shift
+
+    local user="root"
+    local isolated=0
+    local gpu_req="${LINX_GPU:-auto}"
+    local enable_x11=1
+    local enable_audio=1
+    local cmd_args=()
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --user|-u) user="${2:-root}"; shift ;;
+            --isolated) isolated=1 ;;
+            --gpu) gpu_req="${2:-auto}"; shift ;;
+            --no-x11) enable_x11=0 ;;
+            --no-audio) enable_audio=0 ;;
+            --) shift; cmd_args=("$@"); break ;;
+            *) cmd_args=("$@"); break ;;
+        esac
+        shift
+    done
+
+    local rootfs
+    rootfs="$(resolve_distro_path "$distro")" || {
+        log_err "Distro '$distro' is not installed. Run 'linx install $distro' or 'linx list'."
+        return 1
+    }
+
+    local loader
+    loader="$(resolve_rootfs_loader "$rootfs")" || {
+        log_err "Dynamic loader ld-linux-aarch64.so.1 not found inside $rootfs."
+        return 1
+    }
+
+    local rt_dir
+    rt_dir="$(find_runtime_lib_dir "$rootfs")" || {
+        log_err "liblinx_vfs.so not found! Run install-termux.sh or copy liblinx_vfs.so into $LINX_STATE_DIR/lib."
+        return 1
+    }
+
+    local host
+    host="$(detect_host)"
+
+    # Ensure core dirs and DNS exist
+    mkdir -p "$rootfs/tmp" "$rootfs/run" "$rootfs/root" "$rootfs/home/linx"
+    [ -f "$rootfs/etc/resolv.conf" ] || linx_write_common_etc "$rootfs" "$distro"
+
+    # Storage symlinks unless --isolated
+    if [ "$isolated" -eq 0 ]; then
+        setup_storage_links "$rootfs" "$rootfs/root"
+        setup_storage_links "$rootfs" "$rootfs/home/linx"
+    fi
+
+    # Display & Audio adapters
+    [ "$enable_x11" -eq 1 ] && setup_display_adapter "$rootfs" "$host"
+    [ "$enable_audio" -eq 1 ] && setup_audio_adapter "$host"
+
+    # GPU Tier resolution (Turnip+Zink -> VirGL -> Mesa llvmpipe, ZERO SwiftShader)
+    eval "$(resolve_gpu_tier "$rootfs" "$gpu_req")"
+    local gpu_env=()
+    case "$LINX_GPU_TIER" in
+        turnip)
+            gpu_env+=(
+                "LINX_GPU_TIER=turnip"
+                "MESA_LOADER_DRIVER_OVERRIDE=zink"
+                "GALLIUM_DRIVER=zink"
+                "TU_DEBUG=noconform"
+                "MESA_GL_VERSION_OVERRIDE=4.6"
+                "MESA_GLSL_VERSION_OVERRIDE=460"
+            )
+            [ -n "$LINX_GPU_TURNIP_ICD" ] && gpu_env+=("VK_ICD_FILENAMES=$LINX_GPU_TURNIP_ICD")
+            ;;
+        virgl)
+            if ensure_virgl_server "$rootfs"; then
+                gpu_env+=(
+                    "LINX_GPU_TIER=virgl"
+                    "GALLIUM_DRIVER=virpipe"
+                    "VTEST_SOCKET_NAME=/tmp/.virgl_test"
+                    "MESA_GL_VERSION_OVERRIDE=4.3COMPAT"
+                )
+            else
+                gpu_env+=("LINX_GPU_TIER=llvmpipe" "GALLIUM_DRIVER=llvmpipe" "LIBGL_ALWAYS_SOFTWARE=1")
+            fi
+            ;;
+        *)
+            gpu_env+=(
+                "LINX_GPU_TIER=llvmpipe"
+                "GALLIUM_DRIVER=llvmpipe"
+                "LIBGL_ALWAYS_SOFTWARE=1"
+            )
+            [ -n "$LINX_GPU_LVP_ICD" ] && gpu_env+=("VK_ICD_FILENAMES=$LINX_GPU_LVP_ICD")
+            ;;
+    esac
+
+    # Preload & Library paths
+    local preload="$rt_dir/liblinx_vfs.so"
+    [ -r "$rt_dir/libandroid-shmem.so" ] && preload="${preload}:$rt_dir/libandroid-shmem.so"
+    local lib_path="$rootfs/usr/lib/aarch64-linux-gnu:$rootfs/lib/aarch64-linux-gnu:$rootfs/usr/lib/firefox:$rootfs/lib:$rootfs/usr/lib"
+
+    # User identity & fakeroot
+    local fakeroot=1 target_home="$rootfs/root"
+    if [ "$user" != "root" ]; then
+        fakeroot=0
+        target_home="$rootfs/home/$user"
+        mkdir -p "$target_home"
+    fi
+
+    # Static binary hybrid fallback (uses host proot ONLY for static ELFs if available)
+    local static_fallback=""
+    if command -v proot >/dev/null 2>&1; then
+        static_fallback="$(command -v proot)"
+    fi
+
+    # Build clean environment (strip Bionic/Termux LD_PRELOAD so glibc ld-linux stays 100% clean)
+    local env_args=(
+        "HOME=$target_home"
+        "USER=$user"
+        "LOGNAME=$user"
+        "TERM=${TERM:-xterm-256color}"
+        "COLORTERM=${COLORTERM:-truecolor}"
+        "LANG=${LANG:-C.UTF-8}"
+        "TMPDIR=$rootfs/tmp"
+        "XDG_RUNTIME_DIR=/tmp/runtime-linx"
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        "LINX_ROOTFS=$rootfs"
+        "LINX_DISTRO=$distro"
+        "LINX_HOST=$host"
+        "LINX_FAKEROOT=$fakeroot"
+        "LINX_RUNTIME_LIB=$rt_dir"
+        "LINX_PRELOAD_LIBS=$preload"
+        "GLIBC_TUNABLES=glibc.pthread.rseq=0"
+        "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1"
+        "WEBKIT_FORCE_SANDBOX=0"
+        "WEBKIT_DISABLE_DMABUF_RENDERER=1"
+        "GIGACAGE_ENABLED=0"
+        "JSC_useJIT=0"
+        "DEBIAN_FRONTEND=noninteractive"
+    )
+    [ -n "$static_fallback" ] && env_args+=("LINX_STATIC_FALLBACK=$static_fallback")
+    [ -n "${LINX_HOME:-}" ] && env_args+=("LINX_HOME=$LINX_HOME")
+
+    if [ "$enable_x11" -eq 1 ]; then
+        env_args+=(
+            "DISPLAY=${DISPLAY:-:0}"
+            "GDK_BACKEND=x11"
+            "QT_QPA_PLATFORM=xcb"
+            "XDG_SESSION_TYPE=x11"
+            "NO_AT_BRIDGE=1"
+        )
+        [ -n "${XAUTHORITY:-}" ] && env_args+=("XAUTHORITY=$XAUTHORITY")
+    fi
+
+    if [ "$enable_audio" -eq 1 ]; then
+        if [ "$host" = "apk" ]; then
+            [ -n "${LINX_AUDIO_SOCK:-}" ] && env_args+=("LINX_AUDIO_SOCK=$LINX_AUDIO_SOCK")
+            [ -n "${LINX_MIC_SOCK:-}" ] && env_args+=("LINX_MIC_SOCK=$LINX_MIC_SOCK")
+            [ -n "${LINX_LOOPBACK_SOCK:-}" ] && env_args+=("LINX_LOOPBACK_SOCK=$LINX_LOOPBACK_SOCK")
+            env_args+=("ALSA_CONFIG_PATH=/usr/share/alsa/alsa.conf" "ALSA_PLUGIN_DIR=/usr/lib/alsa-lib")
+        else
+            env_args+=("PULSE_SERVER=${PULSE_SERVER:-127.0.0.1:4713}")
+        fi
+    fi
+
+    env_args+=("${gpu_env[@]}")
+
+    # Resolve target binary to execute
+    local shell_bin="/bin/bash"
+    if [ ! -x "$rootfs/bin/bash" ] && [ -x "$rootfs/usr/bin/bash" ]; then
+        shell_bin="/usr/bin/bash"
+    elif [ ! -x "$rootfs/bin/bash" ] && [ -x "$rootfs/bin/sh" ]; then
+        shell_bin="/bin/sh"
+    fi
+
+    cd "$target_home" 2>/dev/null || cd "$rootfs"
+
+    if [ "${#cmd_args[@]}" -eq 0 ]; then
+        exec env -i "${env_args[@]}" "LINX_SELF_EXE=$shell_bin" \
+            "$loader" --argv0 "-bash" --library-path "$lib_path" --preload "$preload" \
+            "$rootfs$shell_bin" -l
+    else
+        local cmd_str
+        cmd_str="$(printf '%q ' "${cmd_args[@]}")"
+        exec env -i "${env_args[@]}" "LINX_SELF_EXE=$shell_bin" \
+            "$loader" --argv0 "bash" --library-path "$lib_path" --preload "$preload" \
+            "$rootfs$shell_bin" -lc "$cmd_str"
+    fi
+}
+
+cmd_doctor() {
+    local distro="${1:-arch}"
+    local host
+    host="$(detect_host)"
+    echo "=== Linx Doctor v${LINX_CLI_VERSION} ==="
+    echo "Host:            $host ($(uname -m), kernel $(uname -r))"
+    echo "State dir:       $LINX_STATE_DIR"
+    echo "Plugins dir:     $LINX_PLUGINS_DIR"
+
+    local rootfs
+    if ! rootfs="$(resolve_distro_path "$distro" 2>/dev/null)"; then
+        echo "Distro '$distro': NOT INSTALLED (run 'linx list')"
+        return 1
+    fi
+    echo "Distro:          $distro ($rootfs)"
+
+    local rt_dir loader
+    rt_dir="$(find_runtime_lib_dir "$rootfs" 2>/dev/null || true)"
+    loader="$(resolve_rootfs_loader "$rootfs" 2>/dev/null || true)"
+    echo "Runtime libs:    ${rt_dir:-MISSING}"
+    echo "Dynamic loader:  ${loader:-MISSING}"
+    echo "Static fallback: $(command -v proot 2>/dev/null || echo none)"
+
+    cmd_gpu_probe "$distro" | sed 's/^/  /'
+
+    echo "--- Live PRoot-free Guest Checks ($distro) ---"
+    cmd_login "$distro" -- bash -c '
+        echo "  [OK] Booted shell: $0"
+        echo "  [OK] Virtual UID/GID (fakeroot): uid=$(id -u) gid=$(id -g)"
+        echo "  [OK] /proc/self/exe: $(readlink /proc/self/exe)"
+        echo "  [OK] /etc owner: $(stat -c "%u:%g" /etc)"
+        if touch /dev/shm/.linx_doc_test 2>/dev/null && rm -f /dev/shm/.linx_doc_test; then
+            echo "  [OK] POSIX /dev/shm writable"
+        else
+            echo "  [WARN] /dev/shm write failed"
+        fi
+        if getent ahosts example.com >/dev/null 2>&1; then
+            echo "  [OK] DNS resolution (getent ahosts example.com)"
+        else
+            echo "  [WARN] DNS check failed (check network)"
+        fi
+        echo "  [OK] GPU tier env: ${LINX_GPU_TIER:-unset} (ICD=${VK_ICD_FILENAMES:-none})"
+        echo "  [OK] Display: ${DISPLAY:-unset} | Audio: ${PULSE_SERVER:-${LINX_AUDIO_SOCK:-unset}}"
+    '
+}
+
+# ---------------------------------------------------------------------------
+# Main dispatch
+# ---------------------------------------------------------------------------
+
+SUBCMD="${1:-help}"
+shift || true
+
+case "$SUBCMD" in
+    help|-h|--help) cmd_help ;;
+    version|-v|--version) echo "linx $LINX_CLI_VERSION" ;;
+    list|ls) cmd_list "$@" ;;
+    install) cmd_install "$@" ;;
+    import) cmd_import "$@" ;;
+    login|enter) cmd_login "$@" ;;
+    run|exec)
+        _d="${1:-}"; shift || { log_err "Usage: linx run <distro> <cmd...>"; exit 1; }
+        cmd_login "$_d" -- "$@"
+        ;;
+    remove|rm|uninstall) cmd_remove "$@" ;;
+    setup-storage) cmd_setup_storage "$@" ;;
+    gpu-probe|gpu) cmd_gpu_probe "$@" ;;
+    doctor|diag) cmd_doctor "$@" ;;
+    *)
+        log_err "Unknown command: $SUBCMD"
+        cmd_help >&2
+        exit 1
+        ;;
+esac

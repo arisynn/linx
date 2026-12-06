@@ -6,6 +6,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <signal.h>
 #include <spawn.h>
@@ -22,6 +23,7 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/xattr.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -319,6 +321,51 @@ static int linx_proc_fd_open_fallback(const char* pathname, int flags) {
     return fcntl(orig_fd, dup_cmd, 0);
 }
 
+// --- In-VFS fakeroot (LINX_FAKEROOT=1) for apt/dpkg/pacman on non-root Android ---
+
+static int linx_fakeroot_enabled(void) {
+    const char* v = getenv("LINX_FAKEROOT");
+    return v && (v[0] == '1' || v[0] == 't' || v[0] == 'T' || v[0] == 'y' || v[0] == 'Y');
+}
+
+static uid_t linx_real_uid(void) {
+    static uid_t cached = (uid_t)-1;
+    if (cached == (uid_t)-1) {
+        RESOLVE_NEXT(uid_t, getuid, (void));
+        cached = real_getuid ? real_getuid() : 0;
+    }
+    return cached;
+}
+
+static gid_t linx_real_gid(void) {
+    static gid_t cached = (gid_t)-1;
+    if (cached == (gid_t)-1) {
+        RESOLVE_NEXT(gid_t, getgid, (void));
+        cached = real_getgid ? real_getgid() : 0;
+    }
+    return cached;
+}
+
+static void linx_fakeroot_fix_stat(struct stat* st) {
+    if (!st || !linx_fakeroot_enabled()) return;
+    if (st->st_uid == linx_real_uid()) st->st_uid = 0;
+    if (st->st_gid == linx_real_gid()) st->st_gid = 0;
+}
+
+static void linx_fakeroot_fix_stat64(struct stat64* st) {
+    if (!st || !linx_fakeroot_enabled()) return;
+    if (st->st_uid == linx_real_uid()) st->st_uid = 0;
+    if (st->st_gid == linx_real_gid()) st->st_gid = 0;
+}
+
+static void linx_fakeroot_fix_statx(struct statx* stx) {
+    if (!stx || !linx_fakeroot_enabled()) return;
+    if (stx->stx_uid == linx_real_uid()) stx->stx_uid = 0;
+    if (stx->stx_gid == linx_real_gid()) stx->stx_gid = 0;
+}
+
+static const char* linx_resolve_self_exe(const char* pathname);
+
 // --- open / open64 / openat / openat64 ---
 
 int open(const char* pathname, int flags, ...) {
@@ -330,6 +377,7 @@ int open(const char* pathname, int flags, ...) {
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
+    pathname = linx_resolve_self_exe(pathname);
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
     int fd = real_open(p, flags, mode);
@@ -356,6 +404,7 @@ int open64(const char* pathname, int flags, ...) {
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
+    pathname = linx_resolve_self_exe(pathname);
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
     int fd = real_open64(p, flags, mode);
@@ -382,6 +431,7 @@ int openat(int dirfd, const char* pathname, int flags, ...) {
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
+    pathname = linx_resolve_self_exe(pathname);
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
     int fd = real_openat(dirfd, p, flags, mode);
@@ -408,6 +458,7 @@ int openat64(int dirfd, const char* pathname, int flags, ...) {
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
+    pathname = linx_resolve_self_exe(pathname);
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
     int fd = real_openat64(dirfd, p, flags, mode);
@@ -491,10 +542,11 @@ FILE* freopen64(const char* pathname, const char* mode, FILE* stream) {
     return real_freopen64(p, mode, stream);
 }
 
-// --- stat / stat64 / lstat / lstat64 / fstatat / fstatat64 / statx / access ---
+// --- stat / stat64 / lstat / lstat64 / fstat / fstat64 / fstatat / fstatat64 / statx / access ---
 
 int stat(const char* pathname, struct stat* statbuf) {
     RESOLVE_NEXT(int, stat, (const char*, struct stat*));
+    pathname = linx_resolve_self_exe(pathname);
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
     int rc = real_stat(p, statbuf);
@@ -504,11 +556,13 @@ int stat(const char* pathname, struct stat* statbuf) {
             rc = real_stat(rbuf, statbuf);
         }
     }
+    if (rc == 0) linx_fakeroot_fix_stat(statbuf);
     return rc;
 }
 
 int stat64(const char* pathname, struct stat64* statbuf) {
     RESOLVE_NEXT(int, stat64, (const char*, struct stat64*));
+    pathname = linx_resolve_self_exe(pathname);
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
     int rc = real_stat64(p, statbuf);
@@ -518,6 +572,7 @@ int stat64(const char* pathname, struct stat64* statbuf) {
             rc = real_stat64(rbuf, statbuf);
         }
     }
+    if (rc == 0) linx_fakeroot_fix_stat64(statbuf);
     return rc;
 }
 
@@ -532,6 +587,7 @@ int lstat(const char* pathname, struct stat* statbuf) {
             rc = real_lstat(rbuf, statbuf);
         }
     }
+    if (rc == 0) linx_fakeroot_fix_stat(statbuf);
     return rc;
 }
 
@@ -546,11 +602,27 @@ int lstat64(const char* pathname, struct stat64* statbuf) {
             rc = real_lstat64(rbuf, statbuf);
         }
     }
+    if (rc == 0) linx_fakeroot_fix_stat64(statbuf);
+    return rc;
+}
+
+int fstat(int fd, struct stat* statbuf) {
+    RESOLVE_NEXT(int, fstat, (int, struct stat*));
+    int rc = real_fstat(fd, statbuf);
+    if (rc == 0) linx_fakeroot_fix_stat(statbuf);
+    return rc;
+}
+
+int fstat64(int fd, struct stat64* statbuf) {
+    RESOLVE_NEXT(int, fstat64, (int, struct stat64*));
+    int rc = real_fstat64(fd, statbuf);
+    if (rc == 0) linx_fakeroot_fix_stat64(statbuf);
     return rc;
 }
 
 int fstatat(int dirfd, const char* pathname, struct stat* statbuf, int flags) {
     RESOLVE_NEXT(int, fstatat, (int, const char*, struct stat*, int));
+    if (!(flags & AT_SYMLINK_NOFOLLOW)) pathname = linx_resolve_self_exe(pathname);
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
     int rc = real_fstatat(dirfd, p, statbuf, flags);
@@ -561,11 +633,13 @@ int fstatat(int dirfd, const char* pathname, struct stat* statbuf, int flags) {
             rc = real_fstatat(dirfd, rbuf, statbuf, flags);
         }
     }
+    if (rc == 0) linx_fakeroot_fix_stat(statbuf);
     return rc;
 }
 
 int fstatat64(int dirfd, const char* pathname, struct stat64* statbuf, int flags) {
     RESOLVE_NEXT(int, fstatat64, (int, const char*, struct stat64*, int));
+    if (!(flags & AT_SYMLINK_NOFOLLOW)) pathname = linx_resolve_self_exe(pathname);
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
     int rc = real_fstatat64(dirfd, p, statbuf, flags);
@@ -576,11 +650,13 @@ int fstatat64(int dirfd, const char* pathname, struct stat64* statbuf, int flags
             rc = real_fstatat64(dirfd, rbuf, statbuf, flags);
         }
     }
+    if (rc == 0) linx_fakeroot_fix_stat64(statbuf);
     return rc;
 }
 
 int statx(int dirfd, const char* pathname, int flags, unsigned int mask, struct statx* statxbuf) {
     RESOLVE_NEXT(int, statx, (int, const char*, int, unsigned int, struct statx*));
+    if (!(flags & AT_SYMLINK_NOFOLLOW)) pathname = linx_resolve_self_exe(pathname);
     char buf[PATH_MAX];
     const char* p = linx_translate_path(pathname, buf, sizeof(buf));
     int rc = real_statx(dirfd, p, flags, mask, statxbuf);
@@ -591,6 +667,7 @@ int statx(int dirfd, const char* pathname, int flags, unsigned int mask, struct 
             rc = real_statx(dirfd, rbuf, flags, mask, statxbuf);
         }
     }
+    if (rc == 0) linx_fakeroot_fix_statx(statxbuf);
     return rc;
 }
 
@@ -822,7 +899,8 @@ char* __getcwd_chk(char* buf, size_t len, size_t buflen) {
 
 static int is_proc_self_exe(const char* pathname) {
     if (!pathname) return 0;
-    if (strcmp(pathname, "/proc/self/exe") == 0) return 1;
+    if (strcmp(pathname, "/proc/self/exe") == 0 ||
+        strcmp(pathname, "/proc/thread-self/exe") == 0) return 1;
     if (strncmp(pathname, "/proc/", 6) == 0) {
         char expected[64];
         snprintf(expected, sizeof(expected), "/proc/%d/exe", (int)getpid());
@@ -920,13 +998,161 @@ int renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpat
 int chmod(const char* pathname, mode_t mode) {
     RESOLVE_NEXT(int, chmod, (const char*, mode_t));
     char buf[PATH_MAX];
-    return real_chmod(linx_translate_path(pathname, buf, sizeof(buf)), mode);
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    int rc = real_chmod(p, mode);
+    if (rc != 0 && (errno == EPERM || errno == EINVAL) && (mode & ~0777U)) {
+        rc = real_chmod(p, mode & 0777U);
+    }
+    if (rc != 0 && errno == EPERM && linx_fakeroot_enabled()) return 0;
+    return rc;
+}
+
+int fchmod(int fd, mode_t mode) {
+    RESOLVE_NEXT(int, fchmod, (int, mode_t));
+    int rc = real_fchmod(fd, mode);
+    if (rc != 0 && (errno == EPERM || errno == EINVAL) && (mode & ~0777U)) {
+        rc = real_fchmod(fd, mode & 0777U);
+    }
+    if (rc != 0 && errno == EPERM && linx_fakeroot_enabled()) return 0;
+    return rc;
 }
 
 int fchmodat(int dirfd, const char* pathname, mode_t mode, int flags) {
     RESOLVE_NEXT(int, fchmodat, (int, const char*, mode_t, int));
     char buf[PATH_MAX];
-    return real_fchmodat(dirfd, linx_translate_path(pathname, buf, sizeof(buf)), mode, flags);
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    int rc = real_fchmodat(dirfd, p, mode, flags);
+    if (rc != 0 && (errno == EPERM || errno == EINVAL) && (mode & ~0777U)) {
+        rc = real_fchmodat(dirfd, p, mode & 0777U, flags);
+    }
+    if (rc != 0 && errno == EPERM && linx_fakeroot_enabled()) return 0;
+    return rc;
+}
+
+int chown(const char* pathname, uid_t owner, gid_t group) {
+    RESOLVE_NEXT(int, chown, (const char*, uid_t, gid_t));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    if (linx_fakeroot_enabled()) {
+        struct stat st;
+        if (stat(p, &st) != 0) return -1;
+        return 0;
+    }
+    return real_chown(p, owner, group);
+}
+
+int lchown(const char* pathname, uid_t owner, gid_t group) {
+    RESOLVE_NEXT(int, lchown, (const char*, uid_t, gid_t));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    if (linx_fakeroot_enabled()) {
+        struct stat st;
+        if (lstat(p, &st) != 0) return -1;
+        return 0;
+    }
+    return real_lchown(p, owner, group);
+}
+
+int fchown(int fd, uid_t owner, gid_t group) {
+    RESOLVE_NEXT(int, fchown, (int, uid_t, gid_t));
+    if (linx_fakeroot_enabled()) {
+        struct stat st;
+        if (fstat(fd, &st) != 0) return -1;
+        return 0;
+    }
+    return real_fchown(fd, owner, group);
+}
+
+int fchownat(int dirfd, const char* pathname, uid_t owner, gid_t group, int flags) {
+    RESOLVE_NEXT(int, fchownat, (int, const char*, uid_t, gid_t, int));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    if (linx_fakeroot_enabled()) {
+        struct stat st;
+        if (fstatat(dirfd, p, &st, flags) != 0) return -1;
+        return 0;
+    }
+    return real_fchownat(dirfd, p, owner, group, flags);
+}
+
+int utimensat(int dirfd, const char* pathname, const struct timespec times[2], int flags) {
+    RESOLVE_NEXT(int, utimensat, (int, const char*, const struct timespec[2], int));
+    char buf[PATH_MAX];
+    const char* p = pathname ? linx_translate_path(pathname, buf, sizeof(buf)) : NULL;
+    return real_utimensat(dirfd, p, times, flags);
+}
+
+int truncate(const char* path, off_t length) {
+    RESOLVE_NEXT(int, truncate, (const char*, off_t));
+    char buf[PATH_MAX];
+    return real_truncate(linx_translate_path(path, buf, sizeof(buf)), length);
+}
+
+int truncate64(const char* path, off64_t length) {
+    RESOLVE_NEXT(int, truncate64, (const char*, off64_t));
+    char buf[PATH_MAX];
+    return real_truncate64(linx_translate_path(path, buf, sizeof(buf)), length);
+}
+
+int mknod(const char* pathname, mode_t mode, dev_t dev) {
+    RESOLVE_NEXT(int, mknod, (const char*, mode_t, dev_t));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    if (S_ISFIFO(mode)) return mkfifo(p, mode & 0777U);
+    int rc = real_mknod(p, mode, dev);
+    if (rc != 0 && (errno == EPERM || errno == EACCES) && linx_fakeroot_enabled()) return 0;
+    return rc;
+}
+
+int mknodat(int dirfd, const char* pathname, mode_t mode, dev_t dev) {
+    RESOLVE_NEXT(int, mknodat, (int, const char*, mode_t, dev_t));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(pathname, buf, sizeof(buf));
+    if (S_ISFIFO(mode)) return mkfifoat(dirfd, p, mode & 0777U);
+    int rc = real_mknodat(dirfd, p, mode, dev);
+    if (rc != 0 && (errno == EPERM || errno == EACCES) && linx_fakeroot_enabled()) return 0;
+    return rc;
+}
+
+int chroot(const char* path) {
+    RESOLVE_NEXT(int, chroot, (const char*));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(path, buf, sizeof(buf));
+    if (linx_fakeroot_enabled()) {
+        return chdir(p);
+    }
+    return real_chroot(p);
+}
+
+int setxattr(const char* path, const char* name, const void* value, size_t size, int flags) {
+    RESOLVE_NEXT(int, setxattr, (const char*, const char*, const void*, size_t, int));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(path, buf, sizeof(buf));
+    int rc = real_setxattr(p, name, value, size, flags);
+    if (rc != 0 && (errno == EPERM || errno == EOPNOTSUPP || errno == ENOTSUP) && linx_fakeroot_enabled()) {
+        return 0;
+    }
+    return rc;
+}
+
+int lsetxattr(const char* path, const char* name, const void* value, size_t size, int flags) {
+    RESOLVE_NEXT(int, lsetxattr, (const char*, const char*, const void*, size_t, int));
+    char buf[PATH_MAX];
+    const char* p = linx_translate_path(path, buf, sizeof(buf));
+    int rc = real_lsetxattr(p, name, value, size, flags);
+    if (rc != 0 && (errno == EPERM || errno == EOPNOTSUPP || errno == ENOTSUP) && linx_fakeroot_enabled()) {
+        return 0;
+    }
+    return rc;
+}
+
+int fsetxattr(int fd, const char* name, const void* value, size_t size, int flags) {
+    RESOLVE_NEXT(int, fsetxattr, (int, const char*, const void*, size_t, int));
+    int rc = real_fsetxattr(fd, name, value, size, flags);
+    if (rc != 0 && (errno == EPERM || errno == EOPNOTSUPP || errno == ENOTSUP) && linx_fakeroot_enabled()) {
+        return 0;
+    }
+    return rc;
 }
 
 int symlink(const char* target, const char* linkpath) {
@@ -1050,7 +1276,8 @@ int accept(int sockfd, struct sockaddr* addr, socklen_t* addrlen) {
 
 // --- Zero-PRoot ELF & Shebang execve() hook ---
 
-static int is_glibc_elf_needing_loader(const char* path) {
+// Returns: 0 = not AArch64 ELF or Bionic ELF, 1 = dynamic glibc ELF, 2 = static AArch64 ELF
+static int linx_classify_elf(const char* path) {
     RESOLVE_NEXT(int, open, (const char*, int, ...));
     int fd = real_open(path, O_RDONLY);
     if (fd < 0) return 0;
@@ -1065,18 +1292,20 @@ static int is_glibc_elf_needing_loader(const char* path) {
         return 0;
     }
 
-    int needs_loader = 0;
+    int has_interp = 0;
+    int needs_glibc_loader = 0;
     if (ehdr.e_phnum > 0 && ehdr.e_phnum < 64 && ehdr.e_phentsize == sizeof(Elf64_Phdr)) {
         if (lseek(fd, (off_t)ehdr.e_phoff, SEEK_SET) >= 0) {
             for (uint16_t i = 0; i < ehdr.e_phnum; ++i) {
                 Elf64_Phdr phdr;
                 if (read(fd, &phdr, sizeof(phdr)) != (ssize_t)sizeof(phdr)) break;
                 if (phdr.p_type == PT_INTERP && phdr.p_filesz > 0 && phdr.p_filesz < 256) {
+                    has_interp = 1;
                     char interp[256];
                     if (pread(fd, interp, phdr.p_filesz, (off_t)phdr.p_offset) == (ssize_t)phdr.p_filesz) {
                         interp[phdr.p_filesz - 1] = '\0';
                         if (strstr(interp, "ld-linux-aarch64.so") != NULL) {
-                            needs_loader = 1;
+                            needs_glibc_loader = 1;
                         }
                     }
                     break;
@@ -1085,7 +1314,116 @@ static int is_glibc_elf_needing_loader(const char* path) {
         }
     }
     close(fd);
-    return needs_loader;
+    if (needs_glibc_loader) return 1;
+    if (!has_interp && (ehdr.e_type == ET_EXEC || ehdr.e_type == ET_DYN)) return 2;
+    return 0;
+}
+
+static void linx_find_loader(const char* rootfs, char* out, size_t out_sz) {
+    RESOLVE_NEXT(int, access, (const char*, int));
+    static const char* const CANDIDATES[] = {
+        "/lib/ld-linux-aarch64.so.1",
+        "/usr/lib/ld-linux-aarch64.so.1",
+        "/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+        "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+        NULL
+    };
+    for (int i = 0; CANDIDATES[i] != NULL; ++i) {
+        char cand[PATH_MAX];
+        int w = snprintf(cand, sizeof(cand), "%s%s", rootfs, CANDIDATES[i]);
+        if (w <= 0 || (size_t)w >= sizeof(cand)) continue;
+        if (real_access(cand, X_OK) == 0) {
+            snprintf(out, out_sz, "%s", cand);
+            return;
+        }
+        char sym[PATH_MAX];
+        if (linx_resolve_abs_symlinks(cand, sym, sizeof(sym), 1) && real_access(sym, X_OK) == 0) {
+            snprintf(out, out_sz, "%s", sym);
+            return;
+        }
+    }
+    snprintf(out, out_sz, "%s/lib/ld-linux-aarch64.so.1", rootfs);
+}
+
+static void linx_build_lib_path(const char* rootfs, char* const* src_env, char* out, size_t out_sz) {
+    size_t pos = 0;
+    out[0] = '\0';
+    // Preserve caller's custom LD_LIBRARY_PATH (translated into rootfs when virtual)
+    if (src_env) {
+        for (int i = 0; src_env[i] != NULL; ++i) {
+            if (strncmp(src_env[i], "LD_LIBRARY_PATH=", 16) == 0 && src_env[i][16] != '\0') {
+                char copy[1024];
+                snprintf(copy, sizeof(copy), "%s", src_env[i] + 16);
+                char* saveptr = NULL;
+                for (char* tok = strtok_r(copy, ":", &saveptr); tok != NULL; tok = strtok_r(NULL, ":", &saveptr)) {
+                    if (!tok[0]) continue;
+                    char tbuf[PATH_MAX];
+                    const char* tp = linx_translate_path(tok, tbuf, sizeof(tbuf));
+                    int w = snprintf(out + pos, out_sz - pos, "%s%s", pos ? ":" : "", tp);
+                    if (w > 0 && (size_t)w < out_sz - pos) pos += (size_t)w;
+                }
+                break;
+            }
+        }
+    }
+    snprintf(out + pos, out_sz - pos,
+             "%s%s/usr/lib/aarch64-linux-gnu:%s/lib/aarch64-linux-gnu:%s/usr/lib/firefox:%s/lib:%s/usr/lib",
+             pos ? ":" : "", rootfs, rootfs, rootfs, rootfs, rootfs);
+}
+
+static void linx_build_preload_path(const char* rootfs, char* const* src_env, char* out, size_t out_sz) {
+    RESOLVE_NEXT(int, access, (const char*, int));
+    size_t pos = 0;
+    out[0] = '\0';
+
+    const char* explicit_preload = getenv("LINX_PRELOAD_LIBS");
+    if (explicit_preload && explicit_preload[0]) {
+        int w = snprintf(out, out_sz, "%s", explicit_preload);
+        if (w > 0 && (size_t)w < out_sz) pos = (size_t)w;
+    } else {
+        const char* rt_lib = getenv("LINX_RUNTIME_LIB");
+        char vfs_path[PATH_MAX];
+        char shm_path[PATH_MAX];
+        vfs_path[0] = '\0';
+        shm_path[0] = '\0';
+        if (rt_lib && rt_lib[0]) {
+            snprintf(vfs_path, sizeof(vfs_path), "%s/liblinx_vfs.so", rt_lib);
+            if (real_access(vfs_path, R_OK) != 0) vfs_path[0] = '\0';
+            snprintf(shm_path, sizeof(shm_path), "%s/libandroid-shmem.so", rt_lib);
+            if (real_access(shm_path, R_OK) != 0) shm_path[0] = '\0';
+        }
+        if (!vfs_path[0]) snprintf(vfs_path, sizeof(vfs_path), "%s/usr/lib/liblinx_vfs.so", rootfs);
+        if (!shm_path[0]) {
+            snprintf(shm_path, sizeof(shm_path), "%s/usr/lib/libandroid-shmem.so", rootfs);
+            if (real_access(shm_path, R_OK) != 0) shm_path[0] = '\0';
+        }
+        if (shm_path[0]) {
+            int w = snprintf(out, out_sz, "%s:%s", vfs_path, shm_path);
+            if (w > 0 && (size_t)w < out_sz) pos = (size_t)w;
+        } else {
+            int w = snprintf(out, out_sz, "%s", vfs_path);
+            if (w > 0 && (size_t)w < out_sz) pos = (size_t)w;
+        }
+    }
+
+    // Preserve any additional user-supplied LD_PRELOAD entries
+    if (src_env) {
+        for (int i = 0; src_env[i] != NULL; ++i) {
+            if (strncmp(src_env[i], "LD_PRELOAD=", 11) == 0 && src_env[i][11] != '\0') {
+                char copy[512];
+                snprintf(copy, sizeof(copy), "%s", src_env[i] + 11);
+                char* saveptr = NULL;
+                for (char* tok = strtok_r(copy, ": ", &saveptr); tok != NULL; tok = strtok_r(NULL, ": ", &saveptr)) {
+                    if (!tok[0] || strstr(tok, "liblinx_vfs.so") || strstr(tok, "libandroid-shmem.so")) continue;
+                    char tbuf[PATH_MAX];
+                    const char* tp = linx_translate_path(tok, tbuf, sizeof(tbuf));
+                    int w = snprintf(out + pos, out_sz - pos, "%s%s", pos ? ":" : "", tp);
+                    if (w > 0 && (size_t)w < out_sz - pos) pos += (size_t)w;
+                }
+                break;
+            }
+        }
+    }
 }
 
 static int parse_shebang(const char* path, char* interp_out, size_t interp_sz,
@@ -1168,8 +1506,7 @@ static const char* maybe_shortcut_host_bouncer(const char* path, const char* roo
 }
 
 static const char* linx_resolve_self_exe(const char* pathname) {
-    if (pathname &&
-        (strcmp(pathname, "/proc/self/exe") == 0 || strcmp(pathname, "/proc/thread-self/exe") == 0)) {
+    if (is_proc_self_exe(pathname)) {
         const char* self_exe = getenv("LINX_SELF_EXE");
         if (self_exe && self_exe[0]) {
             return self_exe;
@@ -1226,18 +1563,17 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
     extern char** environ;
     char* const* src_env = envp ? envp : environ;
 
-    // 2. Route Arch ARM64 glibc ELFs through $LINX_ROOTFS/lib/ld-linux-aarch64.so.1
+    // 2. Route ARM64 glibc ELFs through distro's ld-linux-aarch64.so.1 (Arch, Debian, Ubuntu, ...)
     // Pass --library-path and --preload ONLY via ld-linux args (NEVER pollute environ!)
     // so Go/raw-syscall binaries (agy) and Bionic tools (/system/bin/sh, rish) stay 100% clean.
-    if (is_glibc_elf_needing_loader(resolved)) {
-        char ld_path[512];
-        char lib_path[1536];
-        char preload_path[1024];
-        snprintf(ld_path, sizeof(ld_path), "%s/lib/ld-linux-aarch64.so.1", rootfs);
-        snprintf(lib_path, sizeof(lib_path), "%s/usr/lib/firefox:%s/lib:%s/usr/lib",
-                 rootfs, rootfs, rootfs);
-        snprintf(preload_path, sizeof(preload_path), "%s/usr/lib/liblinx_vfs.so:%s/usr/lib/libandroid-shmem.so",
-                 rootfs, rootfs);
+    int elf_kind = linx_classify_elf(resolved);
+    if (elf_kind == 1) {
+        char ld_path[PATH_MAX];
+        char lib_path[2560];
+        char preload_path[1536];
+        linx_find_loader(rootfs, ld_path, sizeof(ld_path));
+        linx_build_lib_path(rootfs, src_env, lib_path, sizeof(lib_path));
+        linx_build_preload_path(rootfs, src_env, preload_path, sizeof(preload_path));
 
         int orig_argc = 0;
         if (argv) {
@@ -1294,6 +1630,44 @@ int execve(const char* pathname, char* const argv[], char* const envp[]) {
         new_envp[eidx] = NULL;
 
         return real_execve(ld_path, new_argv, new_envp);
+    }
+
+    // 2b. Static AArch64 ELF inside rootfs (LD_PRELOAD cannot intercept static binaries):
+    // Optionally delegate to hybrid proot fallback if LINX_STATIC_FALLBACK is set to a valid proot path.
+    if (elf_kind == 2 && strncmp(resolved, rootfs, strlen(rootfs)) == 0) {
+        const char* proot_bin = getenv("LINX_STATIC_FALLBACK");
+        RESOLVE_NEXT(int, access, (const char*, int));
+        if (proot_bin && proot_bin[0] == '/' && real_access(proot_bin, X_OK) == 0) {
+            char virtual_exe[PATH_MAX];
+            snprintf(virtual_exe, sizeof(virtual_exe), "%s", resolved);
+            linx_untranslate_path(virtual_exe, sizeof(virtual_exe));
+
+            int orig_argc = 0;
+            if (argv) while (argv[orig_argc] != NULL) orig_argc++;
+            char* proot_argv[orig_argc + 16];
+            int idx = 0;
+            proot_argv[idx++] = (char*)proot_bin;
+            proot_argv[idx++] = (char*)"-r";
+            proot_argv[idx++] = (char*)rootfs;
+            if (linx_fakeroot_enabled()) proot_argv[idx++] = (char*)"-0";
+            proot_argv[idx++] = (char*)"-b";
+            proot_argv[idx++] = (char*)"/dev";
+            proot_argv[idx++] = (char*)"-b";
+            proot_argv[idx++] = (char*)"/proc";
+            proot_argv[idx++] = (char*)"-b";
+            proot_argv[idx++] = (char*)"/sys";
+            proot_argv[idx++] = virtual_exe;
+            for (int i = 1; i < orig_argc; ++i) proot_argv[idx++] = argv[i];
+            proot_argv[idx] = NULL;
+
+            int envc = 0;
+            if (src_env) while (src_env[envc] != NULL) envc++;
+            char* clean_envp[envc + 2];
+            build_clean_bionic_envp(src_env, clean_envp, envc + 2);
+            return real_execve(proot_bin, proot_argv, clean_envp);
+        } else if (getenv("LINX_STATIC_WARN")) {
+            fprintf(stderr, "[linx] warning: static ELF cannot use LD_PRELOAD VFS: %s\n", resolved);
+        }
     }
 
     // 3. Android Bionic binary (/system/bin/sh, /system/bin/app_process, etc.): strip glibc LD_* vars!
@@ -1450,15 +1824,13 @@ static int linx_spawn_common(pid_t* pid, const char* resolved,
 
     char* const* src_env = envp ? envp : environ;
 
-    if (is_glibc_elf_needing_loader(resolved)) {
-        char ld_path[512];
-        char lib_path[1536];
-        char preload_path[1024];
-        snprintf(ld_path, sizeof(ld_path), "%s/lib/ld-linux-aarch64.so.1", rootfs);
-        snprintf(lib_path, sizeof(lib_path), "%s/usr/lib/firefox:%s/lib:%s/usr/lib",
-                 rootfs, rootfs, rootfs);
-        snprintf(preload_path, sizeof(preload_path), "%s/usr/lib/liblinx_vfs.so:%s/usr/lib/libandroid-shmem.so",
-                 rootfs, rootfs);
+    if (linx_classify_elf(resolved) == 1) {
+        char ld_path[PATH_MAX];
+        char lib_path[2560];
+        char preload_path[1536];
+        linx_find_loader(rootfs, ld_path, sizeof(ld_path));
+        linx_build_lib_path(rootfs, src_env, lib_path, sizeof(lib_path));
+        linx_build_preload_path(rootfs, src_env, preload_path, sizeof(preload_path));
         int orig_argc = 0;
         if (argv) while (argv[orig_argc] != NULL) orig_argc++;
         char* new_argv[orig_argc + 10];
@@ -1541,7 +1913,56 @@ int posix_spawnp(pid_t* pid, const char* file,
     return linx_spawn_common(pid, resolved, file_actions, attrp, argv, envp);
 }
 
-// --- Android single-UID sandbox no-ops for privilege-drop helpers (e.g. Xvfb Popen) ---
+// --- Virtual UID/GID fakeroot + Android single-UID sandbox privilege-drop helpers ---
+uid_t getuid(void) {
+    if (linx_fakeroot_enabled()) return 0;
+    return linx_real_uid();
+}
+uid_t geteuid(void) {
+    if (linx_fakeroot_enabled()) return 0;
+    RESOLVE_NEXT(uid_t, geteuid, (void));
+    return real_geteuid ? real_geteuid() : linx_real_uid();
+}
+gid_t getgid(void) {
+    if (linx_fakeroot_enabled()) return 0;
+    return linx_real_gid();
+}
+gid_t getegid(void) {
+    if (linx_fakeroot_enabled()) return 0;
+    RESOLVE_NEXT(gid_t, getegid, (void));
+    return real_getegid ? real_getegid() : linx_real_gid();
+}
+int getresuid(uid_t* ruid, uid_t* euid, uid_t* suid) {
+    if (linx_fakeroot_enabled()) {
+        if (ruid) *ruid = 0;
+        if (euid) *euid = 0;
+        if (suid) *suid = 0;
+        return 0;
+    }
+    RESOLVE_NEXT(int, getresuid, (uid_t*, uid_t*, uid_t*));
+    return real_getresuid(ruid, euid, suid);
+}
+int getresgid(gid_t* rgid, gid_t* egid, gid_t* sgid) {
+    if (linx_fakeroot_enabled()) {
+        if (rgid) *rgid = 0;
+        if (egid) *egid = 0;
+        if (sgid) *sgid = 0;
+        return 0;
+    }
+    RESOLVE_NEXT(int, getresgid, (gid_t*, gid_t*, gid_t*));
+    return real_getresgid(rgid, egid, sgid);
+}
+int getgroups(int size, gid_t list[]) {
+    if (linx_fakeroot_enabled()) {
+        if (size == 0) return 1;
+        if (list) list[0] = 0;
+        return 1;
+    }
+    RESOLVE_NEXT(int, getgroups, (int, gid_t[]));
+    return real_getgroups(size, list);
+}
+int setgroups(size_t size, const gid_t* list) { (void)size; (void)list; return 0; }
+int initgroups(const char* user, gid_t group) { (void)user; (void)group; return 0; }
 int setuid(uid_t uid) { (void)uid; return 0; }
 int setgid(gid_t gid) { (void)gid; return 0; }
 int seteuid(uid_t uid) { (void)uid; return 0; }
