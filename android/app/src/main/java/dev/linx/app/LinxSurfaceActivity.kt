@@ -866,6 +866,7 @@ private fun LinxDisplay(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            AssistChip(onClick = { scope.launch { drawerState.open() } }, label = { Text("Menu") })
                             AssistChip(onClick = { sendKey(0xff1b) }, label = { Text("Esc") })
                             AssistChip(onClick = { sendKey(0xff09) }, label = { Text("Tab") })
                             FilterChip(selected = ctrl, onClick = { ctrl = !ctrl }, label = { Text("Ctrl") })

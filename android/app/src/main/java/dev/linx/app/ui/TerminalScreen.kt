@@ -120,6 +120,7 @@ fun TerminalScreen(
     onCopyAll: () -> String,
     onExtractUrls: () -> List<String>,
     onOpenUrl: ((String) -> Unit)? = null,
+    onOpenSidebar: (() -> Unit)? = null,
     onOpenDisplay: (() -> Unit)? = null,
     onOpenAudio: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
@@ -815,10 +816,13 @@ fun TerminalScreen(
             ) {
                 TermuxExtraKey(
                     label = "ESC",
-                    popupLabel = "^C",
+                    popupLabel = if (onOpenSidebar != null) "MENU" else "^C",
                     modifier = Modifier.weight(1f),
                     onTap = { onSendRawBytes(byteArrayOf(0x1B)) },
-                    onSwipeUp = { onSendRawBytes(byteArrayOf(0x03)) }
+                    onSwipeUp = {
+                        if (onOpenSidebar != null) onOpenSidebar()
+                        else onSendRawBytes(byteArrayOf(0x03))
+                    }
                 )
                 TermuxExtraKey(
                     label = "SHIFT",

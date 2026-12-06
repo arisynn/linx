@@ -640,7 +640,8 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                                     }
-                                }
+                                },
+                                onOpenSidebar = { scope.launch { drawerState.open() } }
                             )
                         } else {
                             Column(
