@@ -358,20 +358,6 @@ def main() -> int:
             for plugin in (repo_root / "cli/distros").glob("*.sh"):
                 shutil.copy2(plugin, distros_dst / plugin.name)
 
-        apps_dir = patch_root / "usr/share/applications"
-        apps_dir.mkdir(parents=True, exist_ok=True)
-        (apps_dir / "linx-music.desktop").write_text(
-            "[Desktop Entry]\n"
-            "Type=Application\n"
-            "Name=Linx Music\n"
-            "Comment=Play music from Android local storage\n"
-            "Exec=/usr/bin/linx-music\n"
-            "Icon=audio-x-generic\n"
-            "Categories=AudioVideo;Audio;Player;\n"
-            "Terminal=false\n",
-            encoding="utf-8",
-        )
-
         subprocess.run(
             [
                 "tar", "--format=ustar", "--sort=name", "--mtime=@0",

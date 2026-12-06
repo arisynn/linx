@@ -19,11 +19,15 @@ find_library(log-lib log)
 find_library(android-lib android)
 find_library(aaudio-lib aaudio)
 find_library(jnigraphics-lib jnigraphics)
+find_library(egl-lib EGL)
+find_library(gles3-lib GLESv3)
 
 target_link_libraries(linx_engine
     ${log-lib}
     ${android-lib}
     ${aaudio-lib}
     ${jnigraphics-lib}
+    ${egl-lib}
+    ${gles3-lib}
     dl
 )

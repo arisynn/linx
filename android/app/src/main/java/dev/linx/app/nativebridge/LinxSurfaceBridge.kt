@@ -32,6 +32,9 @@ object LinxSurfaceBridge {
     external fun nativeCaptureDesktop(fbPath: String, cursorPath: String, width: Int, height: Int, bitmap: Bitmap): Boolean
 
     @JvmStatic
+    external fun nativeReleaseSurfaceRenderer()
+
+    @JvmStatic
     external fun nativeReleaseFb()
 
     @JvmStatic

@@ -38,10 +38,14 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.Card
@@ -114,7 +118,11 @@ fun TerminalScreen(
     onRestart: () -> Unit,
     onCopyAll: () -> String,
     onExtractUrls: () -> List<String>,
-    onOpenUrl: ((String) -> Unit)? = null
+    onOpenUrl: ((String) -> Unit)? = null,
+    onOpenDisplay: (() -> Unit)? = null,
+    onOpenAudio: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
+    audioLoopbackActive: Boolean = false
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -405,7 +413,7 @@ fun TerminalScreen(
                 )
                 Spacer(modifier = Modifier.width(7.dp))
                 Column {
-                    Text("Terminal", color = LinxColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Linx", color = LinxColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         "$shellLabel · ${snapshot.cols}×${snapshot.rows}",
                         color = LinxColors.TextSecondary,
@@ -425,6 +433,27 @@ fun TerminalScreen(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onOpenDisplay != null) {
+                    IconButton(
+                        onClick = onOpenDisplay,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(Icons.Rounded.DesktopWindows, "Display", tint = LinxColors.Accent, modifier = Modifier.size(16.dp))
+                    }
+                }
+                if (onOpenAudio != null) {
+                    IconButton(
+                        onClick = onOpenAudio,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            if (audioLoopbackActive) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
+                            "Audio & Mic source",
+                            tint = if (audioLoopbackActive) LinxColors.Accent else LinxColors.TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
                 IconButton(
                     onClick = { inputViewRef?.showKeyboard() },
                     modifier = Modifier.size(28.dp)
@@ -436,6 +465,14 @@ fun TerminalScreen(
                     modifier = Modifier.size(28.dp)
                 ) {
                     Icon(Icons.Rounded.ContentPaste, "Paste", tint = LinxColors.TextSecondary, modifier = Modifier.size(15.dp))
+                }
+                if (onOpenSettings != null) {
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.Settings, "Settings", tint = LinxColors.TextSecondary, modifier = Modifier.size(15.dp))
+                    }
                 }
                 IconButton(
                     onClick = { showMoreSheet = true },

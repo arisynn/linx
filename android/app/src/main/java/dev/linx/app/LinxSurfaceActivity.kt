@@ -4,12 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Point
-import android.graphics.SurfaceTexture
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.Surface
-import android.view.TextureView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -61,11 +61,13 @@ import dev.linx.app.ui.theme.LinxTheme
 import dev.linx.app.ui.theme.LocalLinxDark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -384,6 +386,13 @@ private fun LinxDisplay(
     val fbPath = remember(env) { File(env.tmpDir, "fb/Xvfb_screen0").absolutePath }
     val cursorPath = remember(env) { File(env.tmpDir, "linx_cursor.bin").absolutePath }
     val socketFile = remember(socketPath) { File(socketPath) }
+    val renderDispatcher = remember { Executors.newSingleThreadExecutor().asCoroutineDispatcher() }
+    DisposableEffect(renderDispatcher) {
+        onDispose {
+            X11.nativeReleaseSurfaceRenderer()
+            renderDispatcher.close()
+        }
+    }
     LaunchedEffect(surface, resumed) {
         val screen = surface ?: return@LaunchedEffect
         if (!resumed) return@LaunchedEffect
@@ -391,7 +400,7 @@ private fun LinxDisplay(
         var frame = 0
         while (isActive && screen.isValid) {
             val dimensions = crop
-            val result = withContext(Dispatchers.Default) {
+            val result = withContext(renderDispatcher) {
                 if (socketFile.exists()) X11.nativeBlitXwdToSurface(fbPath, cursorPath, screen, dimensions.width, dimensions.height) else 0
             }
             if (result != 0) {
@@ -415,18 +424,25 @@ private fun LinxDisplay(
         }
         val handoff = File(env.tmpDir, "linx_handoff_url.txt")
         val nativeAction = File(env.tmpDir, "linx_desktop_action")
+        val audioModeFile = File(env.tmpDir, "linx_audio_mode")
         fun readRequest(file: File): String {
             if (!file.isFile) return ""
             val value = runCatching { file.readText().trim() }.getOrDefault("")
             return if (file.delete()) value else ""
         }
         while (isActive) {
-            val (url, destination) = withContext(Dispatchers.IO) {
-                readRequest(handoff) to readRequest(nativeAction)
+            val (url, destination, audioModeReq) = withContext(Dispatchers.IO) {
+                Triple(readRequest(handoff), readRequest(nativeAction), readRequest(audioModeFile))
+            }
+            if (audioModeReq.isNotBlank()) {
+                val parsed = audioModeReq.toIntOrNull()
+                MicInputMode.entries.firstOrNull { it.nativeValue == parsed }?.let {
+                    LinxAudioSession.setMicInputMode(it)
+                }
             }
             if (url.isNotBlank()) onOpenUrl(url)
             when (destination) {
-                "terminal" -> { onOpenTab(1); break }
+                "terminal" -> { onOpenTab(0); break }
                 "install_terminal" -> if (!installingTerminal) {
                     terminalInstallError = null
                     installingTerminal = true
@@ -448,8 +464,8 @@ private fun LinxDisplay(
                         }
                     }
                 }
-                "files" -> { onOpenTab(2); break }
-                "settings" -> { onOpenTab(3); break }
+                "files" -> { onOpenTab(0); break }
+                "settings" -> { onOpenTab(1); break }
             }
             delay(120)
         }
@@ -531,21 +547,19 @@ private fun LinxDisplay(
             AndroidView(factory = { TerminalInputView(it).also { view -> ime = view } }, modifier = Modifier.size(1.dp))
             AndroidView(
                 factory = { context ->
-                    TextureView(context).apply {
-                        isOpaque = true
-                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                                surface?.release()
-                                surface = Surface(texture)
+                    SurfaceView(context).apply {
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                surface = holder.surface
                             }
-                            override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
-                            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
-                            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                                surface?.release()
+                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                surface = holder.surface
+                            }
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
                                 surface = null
-                                return true
+                                X11.nativeReleaseSurfaceRenderer()
                             }
-                        }
+                        })
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -597,7 +611,7 @@ private fun LinxDisplay(
                         if (!installed || startupExpired) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (installed) Button(onClick = { restartCount++; onRestart() }) { Text("Retry") }
-                                OutlinedButton(onClick = { onOpenTab(3) }) { Text("Settings") }
+                                OutlinedButton(onClick = { onOpenTab(1) }) { Text("Settings") }
                             }
                         }
                     }
@@ -787,20 +801,6 @@ private fun LinxDisplay(
                             RadioButton(selected = selected, onClick = { LinxAudioSession.setMicInputMode(mode) })
                         }
                     }
-                }
-                HorizontalDivider()
-                FilledTonalButton(
-                    onClick = {
-                        audioSheet = false
-                        scope.launch(Dispatchers.IO) {
-                            env.runLinuxCommandAsync("DISPLAY=:0 nohup /usr/bin/linx-music >/tmp/linx_music.log 2>&1 &")
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Rounded.LibraryMusic, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Buka Linx Music (Lagu HP / Local Storage)")
                 }
             }
         }

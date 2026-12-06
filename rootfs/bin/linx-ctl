@@ -286,6 +286,24 @@ if checked == 0:
     sys.exit(1)
 PYEOF
         ;;
+    display-demo|demo)
+        mkdir -p "${HOME_BASE}/tmp"
+        echo "open_display_demo" > "${ACTION_FILE}"
+        echo "Opening Linx Display Demo..."
+        ;;
+    audio-mode)
+        MODE_ARG="${2:-}"
+        case "${MODE_ARG}" in
+            mic|phone|0) echo "0" > "${HOME_BASE}/tmp/linx_audio_mode"; echo "✓ Mic input source -> Mic HP" ;;
+            music|system|loopback|1) echo "1" > "${HOME_BASE}/tmp/linx_audio_mode"; echo "✓ Mic input source -> Musik / Audio Sistem (mik HP mati)" ;;
+            mix|mixed|both|2) echo "2" > "${HOME_BASE}/tmp/linx_audio_mode"; echo "✓ Mic input source -> Mic HP + Musik" ;;
+            *) echo "Usage: linx audio-mode <mic|music|mix>" >&2; exit 1 ;;
+        esac
+        ;;
+    distro)
+        shift
+        exec /usr/bin/linx-distro "$@"
+        ;;
     audio-test|audio)
         echo "Testing Android AAudio speaker (${HOME_BASE}/tmp/linx_audio.sock) + ALSA default..."
         python3 - <<'PYEOF'
@@ -355,7 +373,11 @@ Usage:
   linx storage                Setup ~/storage & request Android All Files Access
   linx shizuku                Connect & verify Shizuku (rish)
   linx reload-bouncers        Sync host command bouncers for Go / agy
-  linx display | settings     Open Linx Display or Settings UI
+  linx display                Open NDK SurfaceView Display
+  linx display-demo           Launch X11 Display Demo & Health Check in Display
+  linx audio-mode <mic|music|mix> Switch live microphone source (Mic HP / Musik / Mix)
+  linx distro <cmd>           Manage multi-distro rootfs (arch/debian/ubuntu)
+  linx settings               Open Linx Settings overlay
   linx logs                   Show X11, Window Manager & App logs
 EOF
         ;;

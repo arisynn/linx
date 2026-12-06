@@ -383,7 +383,7 @@ ensure_virgl_server() {
     fi
     if ! pgrep -f "virgl_test_server_android.*${sock}" >/dev/null 2>&1; then
         rm -f "$sock"
-        nohup virgl_test_server_android --use-egl-surfaceless --socket-path "$sock" >/dev/null 2>&1 &
+        nohup virgl_test_server_android --multi-clients --angle-gl --socket-path "$sock" >/dev/null 2>&1 &
         sleep 0.25
     fi
 }
