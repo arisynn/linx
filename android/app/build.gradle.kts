@@ -17,8 +17,8 @@ android {
         minSdk = 26
         // targetSdk 28 enables SELinux untrusted_app_27 execve() from private app files (no root / no PRoot)
         targetSdk = 28
-        versionCode = 19
-        versionName = "1.1.1"
+        versionCode = 20
+        versionName = "1.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

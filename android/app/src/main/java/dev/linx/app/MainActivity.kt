@@ -115,6 +115,16 @@ class MainActivity : ComponentActivity() {
                 var displayInstalled by remember { mutableStateOf(linxEnv.isX11Installed()) }
                 var storageGranted by remember { mutableStateOf(linxEnv.hasAllFilesAccess()) }
                 val audioState by LinxAudioSession.state.collectAsState()
+                var microphoneRecording by remember { mutableStateOf(false) }
+                LaunchedEffect(selectedTab, audioState.microphoneReady) {
+                    microphoneRecording = false
+                    while (selectedTab == 3 && audioState.microphoneReady) {
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            microphoneRecording = LinxAudioSession.isMicrophoneRecording()
+                        }
+                        delay(350)
+                    }
+                }
                 var audioTestRunning by remember { mutableStateOf(false) }
                 var audioTestResult by remember { mutableStateOf("") }
                 var shizukuInstalled by remember { mutableStateOf(linxEnv.isShizukuInstalled()) }
@@ -488,6 +498,7 @@ class MainActivity : ComponentActivity() {
                                 rootfsInstalled = rootfsInstalled,
                                 storageGranted = storageGranted,
                                 audioState = audioState,
+                                microphoneRecording = microphoneRecording,
                                 audioTestRunning = audioTestRunning,
                                 audioTestResult = audioTestResult,
                                 shizukuInstalled = shizukuInstalled,

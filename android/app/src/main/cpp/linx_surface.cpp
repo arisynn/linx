@@ -1,5 +1,8 @@
 #include <jni.h>
+#include "linx_cursor.h"
+#include <algorithm>
 #include <android/log.h>
+#include <android/bitmap.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <arpa/inet.h>
@@ -64,22 +67,25 @@ struct MappedFb {
 
 std::mutex g_fbMutex;
 MappedFb g_fb;
+MappedFb g_cursor;
+linx_cursor_frame g_cursorFrame{};
+uint32_t g_lastPresentedCursor = 0;
 
 std::mutex g_sockMutex;
 int g_inSockFd = -1;
 
-bool ensureMappedLocked(const std::string& path) {
+bool ensureMappedLocked(MappedFb& mapping, const std::string& path, size_t minimum) {
     struct stat st{};
-    if (stat(path.c_str(), &st) != 0 || st.st_size < 100) {
-        g_fb.closeMapping();
+    if (stat(path.c_str(), &st) != 0 || st.st_size < 0 || static_cast<size_t>(st.st_size) < minimum) {
+        mapping.closeMapping();
         return false;
     }
-    if (g_fb.ptr && g_fb.path == path && g_fb.inode == st.st_ino &&
-        g_fb.size == static_cast<size_t>(st.st_size)) {
+    if (mapping.ptr && mapping.path == path && mapping.inode == st.st_ino &&
+        mapping.size == static_cast<size_t>(st.st_size)) {
         return true;
     }
 
-    g_fb.closeMapping();
+    mapping.closeMapping();
     int fd = open(path.c_str(), O_RDONLY);
     if (fd < 0) return false;
 
@@ -89,18 +95,103 @@ bool ensureMappedLocked(const std::string& path) {
         return false;
     }
 
-    g_fb.path = path;
-    g_fb.fd = fd;
-    g_fb.ptr = static_cast<uint8_t*>(mapped);
-    g_fb.size = static_cast<size_t>(st.st_size);
-    g_fb.inode = st.st_ino;
+    mapping.path = path;
+    mapping.fd = fd;
+    mapping.ptr = static_cast<uint8_t*>(mapped);
+    mapping.size = static_cast<size_t>(st.st_size);
+    mapping.inode = st.st_ino;
     return true;
+}
+
+void refreshCursor(const std::string& path) {
+    if (!ensureMappedLocked(g_cursor, path, sizeof(linx_cursor_frame))) {
+        g_cursorFrame.sequence = 0;
+        return;
+    }
+    const auto* shared = reinterpret_cast<const linx_cursor_frame*>(g_cursor.ptr);
+    uint32_t sequence = __atomic_load_n(&shared->sequence, __ATOMIC_ACQUIRE);
+    if (!sequence || (sequence & 1u) || (sequence == g_cursorFrame.sequence && g_cursor.lastHash == g_cursor.inode)) return;
+
+    linx_cursor_frame candidate;
+    memcpy(&candidate, shared, sizeof(candidate));
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&shared->sequence, __ATOMIC_RELAXED) == sequence) {
+        g_cursorFrame = candidate;
+        g_cursor.lastHash = g_cursor.inode;
+    }
+}
+
+uint32_t cursorBlend(uint32_t background, uint32_t cursor) {
+    const uint32_t alpha = cursor >> 24;
+    if (alpha == 0) return background;
+    const uint32_t inv = 255 - alpha;
+    const uint32_t r = std::min(255u, ((cursor >> 16) & 255u) + (((background & 255u) * inv + 127) / 255));
+    const uint32_t g = std::min(255u, ((cursor >> 8) & 255u) + ((((background >> 8) & 255u) * inv + 127) / 255));
+    const uint32_t b = std::min(255u, (cursor & 255u) + ((((background >> 16) & 255u) * inv + 127) / 255));
+    return 0xff000000u | (b << 16) | (g << 8) | r;
+}
+
+void compositeCursor(uint32_t* pixels, int stride, int width, int height, int sourceW, int sourceH) {
+    const auto& cursor = g_cursorFrame;
+    if (!cursor.sequence || cursor.width > LINX_CURSOR_LIMIT || cursor.height > LINX_CURSOR_LIMIT ||
+        cursor.xhot > LINX_CURSOR_LIMIT || cursor.yhot > LINX_CURSOR_LIMIT) return;
+    const int left = cursor.x - static_cast<int>(cursor.xhot);
+    const int top = cursor.y - static_cast<int>(cursor.yhot);
+    const int right = left + static_cast<int>(cursor.width);
+    const int bottom = top + static_cast<int>(cursor.height);
+    const int outLeft = std::max(0, left) * width / sourceW;
+    const int outTop = std::max(0, top) * height / sourceH;
+    const int outRight = std::min(width, (right * width + sourceW - 1) / sourceW);
+    const int outBottom = std::min(height, (bottom * height + sourceH - 1) / sourceH);
+    for (int y = outTop; y < outBottom; ++y) {
+        const int sy = y * sourceH / height - top;
+        if (sy < 0 || sy >= static_cast<int>(cursor.height)) continue;
+        auto* row = pixels + static_cast<size_t>(y) * stride;
+        const auto* sprite = cursor.argb + sy * cursor.width;
+        for (int x = outLeft; x < outRight; ++x) {
+            const int sx = x * sourceW / width - left;
+            if (sx >= 0 && sx < static_cast<int>(cursor.width)) row[x] = cursorBlend(row[x], sprite[sx]);
+        }
+    }
 }
 
 inline uint32_t readBe32(const uint8_t* p) {
     uint32_t v;
     memcpy(&v, p, 4);
     return ntohl(v);
+}
+
+std::string javaString(JNIEnv* env, jstring value) {
+    if (!value) return {};
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    if (!chars) return {};
+    std::string result(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return result;
+}
+
+struct XwdFrame {
+    const uint8_t* pixels = nullptr;
+    uint32_t width = 0, height = 0, bytesPerLine = 0, cropW = 0, cropH = 0;
+};
+
+XwdFrame readFrame(const std::string& path, jint cropW, jint cropH) {
+    if (!ensureMappedLocked(g_fb, path, 100)) return {};
+    const uint32_t headerSize = readBe32(g_fb.ptr);
+    const uint32_t fileVersion = readBe32(g_fb.ptr + 4);
+    const uint32_t width = readBe32(g_fb.ptr + 16);
+    const uint32_t height = readBe32(g_fb.ptr + 20);
+    const uint32_t line = readBe32(g_fb.ptr + 48);
+    const uint32_t colors = readBe32(g_fb.ptr + 76);
+    if (fileVersion != 7 || width == 0 || height == 0 || width > 4096 || height > 4096 || line < width * 4u)
+        return {};
+    const size_t offset = static_cast<size_t>(headerSize) + static_cast<size_t>(colors) * 12u;
+    if (offset + static_cast<size_t>(line) * height > g_fb.size) return {};
+    return {
+        g_fb.ptr + offset, width, height, line,
+        cropW > 0 ? std::min(width, static_cast<uint32_t>(cropW)) : width,
+        cropH > 0 ? std::min(height, static_cast<uint32_t>(cropH)) : height
+    };
 }
 
 uint64_t hashViewport(const uint8_t* base, uint32_t vpW, uint32_t vpH, uint32_t bytesPerLine) {
@@ -155,52 +246,31 @@ Java_dev_linx_app_nativebridge_LinxSurfaceBridge_nativeBlitXwdToSurface(
     JNIEnv* env,
     jclass,
     jstring jFbPath,
+    jstring jCursorPath,
     jobject jSurface,
     jint jCropW,
     jint jCropH) {
     if (!jFbPath || !jSurface) return 0;
 
-    const char* cPath = env->GetStringUTFChars(jFbPath, nullptr);
-    std::string fbPath = cPath ? cPath : "";
-    if (cPath) env->ReleaseStringUTFChars(jFbPath, cPath);
-
+    const std::string fbPath = javaString(env, jFbPath);
+    const std::string cursorPath = javaString(env, jCursorPath);
     std::lock_guard<std::mutex> lock(g_fbMutex);
-    if (!ensureMappedLocked(fbPath)) {
-        return 0;
-    }
-
-    if (g_fb.size < 100) return 0;
-    uint32_t headerSize = readBe32(g_fb.ptr + 0);
-    uint32_t fileVersion = readBe32(g_fb.ptr + 4);
-    uint32_t fbW = readBe32(g_fb.ptr + 16);
-    uint32_t fbH = readBe32(g_fb.ptr + 20);
-    uint32_t bytesPerLine = readBe32(g_fb.ptr + 48);
-    uint32_t ncolors = readBe32(g_fb.ptr + 76);
-
-    if (fileVersion != 7 || fbW == 0 || fbH == 0 || fbW > 4096 || fbH > 4096) {
-        return 0;
-    }
-
-    size_t pixelOffset = static_cast<size_t>(headerSize) + static_cast<size_t>(ncolors) * 12u;
-    size_t needed = pixelOffset + static_cast<size_t>(bytesPerLine) * static_cast<size_t>(fbH);
-    if (needed > g_fb.size) {
-        return 0;
-    }
-
-    uint32_t vpW = (jCropW > 0 && static_cast<uint32_t>(jCropW) <= fbW) ? static_cast<uint32_t>(jCropW) : fbW;
-    uint32_t vpH = (jCropH > 0 && static_cast<uint32_t>(jCropH) <= fbH) ? static_cast<uint32_t>(jCropH) : fbH;
+    const auto frame = readFrame(fbPath, jCropW, jCropH);
+    if (!frame.pixels) return 0;
 
     ANativeWindow* window = ANativeWindow_fromSurface(env, jSurface);
     if (!window) return 0;
-
-    const uint8_t* srcBase = g_fb.ptr + pixelOffset;
+    refreshCursor(cursorPath);
+    const auto* srcBase = frame.pixels;
+    const uint32_t vpW = frame.cropW, vpH = frame.cropH, bytesPerLine = frame.bytesPerLine;
+    const jint dimensions = static_cast<jint>((frame.width << 16) | frame.height);
     uint64_t frameHash = hashViewport(srcBase, vpW, vpH, bytesPerLine);
-    if (frameHash == g_fb.lastHash &&
+    if (frameHash == g_fb.lastHash && g_cursorFrame.sequence == g_lastPresentedCursor &&
         window == g_fb.lastSurfaceId &&
         vpW == g_fb.lastW &&
         vpH == g_fb.lastH) {
         ANativeWindow_release(window);
-        return static_cast<jint>(((fbW & 0xFFFFu) << 16) | (fbH & 0xFFFFu));
+        return dimensions;
     }
 
     ANativeWindow_setBuffersGeometry(
@@ -220,21 +290,63 @@ Java_dev_linx_app_nativebridge_LinxSurfaceBridge_nativeBlitXwdToSurface(
             uint32_t* dstRow = dstBase + static_cast<size_t>(y) * buffer.stride;
             copyRowBgrxToRgba(srcRow, dstRow, copyW);
         }
+        compositeCursor(dstBase, buffer.stride, copyW, copyH, copyW, copyH);
         ANativeWindow_unlockAndPost(window);
         g_fb.lastHash = frameHash;
         g_fb.lastSurfaceId = window;
         g_fb.lastW = vpW;
         g_fb.lastH = vpH;
+        g_lastPresentedCursor = g_cursorFrame.sequence;
     }
 
     ANativeWindow_release(window);
-    return static_cast<jint>(((fbW & 0xFFFFu) << 16) | (fbH & 0xFFFFu));
+    return dimensions;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_linx_app_nativebridge_LinxSurfaceBridge_nativeCaptureDesktop(
+    JNIEnv* env, jclass, jstring jFbPath, jstring jCursorPath, jint cropW, jint cropH, jobject bitmap) {
+    if (!bitmap) return JNI_FALSE;
+    AndroidBitmapInfo info{};
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || !info.width || !info.height ||
+        info.width > 1280 || info.height > 1280 || info.stride < info.width * 4u) return JNI_FALSE;
+    const auto fbPath = javaString(env, jFbPath);
+    const auto cursorPath = javaString(env, jCursorPath);
+    std::lock_guard<std::mutex> lock(g_fbMutex);
+    const auto frame = readFrame(fbPath, cropW, cropH);
+    if (!frame.pixels) return JNI_FALSE;
+    refreshCursor(cursorPath);
+
+    void* memory = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &memory) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
+    auto* pixels = static_cast<uint32_t*>(memory);
+    const auto stride = info.stride / sizeof(uint32_t);
+    for (uint32_t y = 0; y < info.height; ++y) {
+        const auto* source = reinterpret_cast<const uint32_t*>(
+            frame.pixels + (y * frame.cropH / info.height) * frame.bytesPerLine);
+        auto* output = pixels + y * stride;
+        if (frame.cropW == info.width) {
+            copyRowBgrxToRgba(source, output, info.width);
+            continue;
+        }
+        for (uint32_t x = 0; x < info.width; ++x) {
+            const uint32_t pixel = source[x * frame.cropW / info.width];
+            output[x] = 0xff000000u | ((pixel & 0xffu) << 16) | (pixel & 0xff00u) | ((pixel >> 16) & 0xffu);
+        }
+    }
+    compositeCursor(pixels, stride, info.width, info.height, frame.cropW, frame.cropH);
+    AndroidBitmap_unlockPixels(env, bitmap);
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_dev_linx_app_nativebridge_LinxSurfaceBridge_nativeReleaseFb(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lock(g_fbMutex);
     g_fb.closeMapping();
+    g_cursor.closeMapping();
+    g_cursorFrame.sequence = 0;
+    g_lastPresentedCursor = 0;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

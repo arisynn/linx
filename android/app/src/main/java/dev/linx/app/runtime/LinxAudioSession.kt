@@ -43,6 +43,8 @@ object LinxAudioSession {
         _state.value = _state.value.copy(speakerReady = false, microphoneReady = false)
     }
 
+    fun isMicrophoneRecording(): Boolean = LinxAudioBridge.nativeIsMicrophoneRecording()
+
     fun testLoopback(env: LinxEnvironment): String {
         if (!env.isRootfsInstalled()) return "Import the Arch Linux runtime to test the Linux audio device."
         if (!File(env.rootfsDir, "usr/lib/libasound.so.2").exists()) {

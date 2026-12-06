@@ -11,9 +11,9 @@ VERSIONS_FILE="${DB_DIR}/versions.txt"
 CORE_SHA_FILE="${DB_DIR}/core-patch.sha256"
 
 MIRRORS=(
-    "${LINX_MIRROR:-http://mirror.archlinuxarm.org/aarch64}"
-    "http://fl.us.mirror.archlinuxarm.org/aarch64"
-    "http://de.mirror.archlinuxarm.org/aarch64"
+    "${LINX_MIRROR:-https://mirror.archlinuxarm.org/aarch64}"
+    "https://mirrors.dotsrc.org/archlinuxarm/aarch64"
+    "https://de3.mirror.archlinuxarm.org/aarch64"
 )
 
 mkdir -p "${CACHE_DIR}" "${DB_DIR}"

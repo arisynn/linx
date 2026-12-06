@@ -18,6 +18,7 @@
 #include <xcb/xtest.h>
 
 #include "linx_desktop.h"
+#include "linx_cursor_x11.h"
 
 enum {
     LINX_IN_MOVE         = 1,  // a=x, b=y
@@ -33,7 +34,8 @@ enum {
     LINX_IN_DESKTOP     = 11,
     LINX_IN_MENU        = 12,
     LINX_IN_RELEASE     = 13,
-    LINX_IN_BROWSER     = 14
+    LINX_IN_BROWSER     = 14,
+    LINX_IN_DESKTOP_SETTINGS = 15
 };
 
 struct linx_input_packet {
@@ -79,6 +81,9 @@ static xcb_atom_t g_atom_net_wm_state = XCB_NONE;
 static xcb_atom_t g_atom_net_wm_state_max_h = XCB_NONE;
 static xcb_atom_t g_atom_net_wm_state_max_v = XCB_NONE;
 static xcb_atom_t g_atom_net_wm_state_fullscreen = XCB_NONE;
+static xcb_atom_t g_atom_net_wm_state_hidden = XCB_NONE;
+static xcb_atom_t g_atom_wm_state = XCB_NONE;
+static xcb_atom_t g_atom_wm_change_state = XCB_NONE;
 static xcb_atom_t g_atom_net_wm_wtype = XCB_NONE;
 static xcb_atom_t g_atom_net_wm_wtype_normal = XCB_NONE;
 static xcb_atom_t g_atom_net_wm_wtype_dialog = XCB_NONE;
@@ -196,6 +201,23 @@ static bool is_registered_window(xcb_window_t win) {
     return find_window(win) != NULL;
 }
 
+static bool window_visible(xcb_window_t win) {
+    managed_win_t *entry = find_window(win);
+    return entry && !entry->minimized;
+}
+
+static xcb_window_t latest_window(void) {
+    for (int i = g_window_count - 1; i >= 0; --i)
+        if (!g_windows[i].minimized) return g_windows[i].win;
+    return XCB_NONE;
+}
+
+static int visible_windows(void) {
+    int count = 0;
+    for (int i = 0; i < g_window_count; ++i) if (!g_windows[i].minimized) ++count;
+    return count;
+}
+
 static bool active_fullscreen(void) {
     managed_win_t *active = find_window(g_active_win);
     return !g_show_home && g_layout_mode == 0 && active && active->fullscreen;
@@ -203,7 +225,7 @@ static bool active_fullscreen(void) {
 
 static void update_workarea_prop(void) {
     uint32_t panel = active_fullscreen() ? 0 : LINX_PANEL_HEIGHT;
-    uint32_t area[4] = {0, panel, g_vp_w, g_vp_h - panel};
+    uint32_t area[4] = {0, 0, g_vp_w, g_vp_h - panel};
     xcb_change_property(g_conn, XCB_PROP_MODE_REPLACE, g_screen->root,
                         g_atom_net_workarea, XCB_ATOM_CARDINAL, 32, 4, area);
     uint32_t showing = g_show_home;
@@ -282,7 +304,7 @@ static void apply_window_rect(xcb_window_t win, uint32_t x, uint32_t y,
         for (int i = 0; i < n; ++i) {
             xcb_atom_t a = previous[i];
             if (a != g_atom_net_wm_state_max_h && a != g_atom_net_wm_state_max_v &&
-                a != g_atom_net_wm_state_fullscreen) states[count++] = a;
+                a != g_atom_net_wm_state_fullscreen && a != g_atom_net_wm_state_hidden) states[count++] = a;
         }
     }
     free(reply);
@@ -307,18 +329,14 @@ static void raise_window(xcb_window_t win, bool focus) {
 }
 
 static void ensure_split_pair(void) {
-    if (g_split_a != XCB_NONE && !is_registered_window(g_split_a)) g_split_a = XCB_NONE;
-    if (g_split_b != XCB_NONE && !is_registered_window(g_split_b)) g_split_b = XCB_NONE;
+    if (g_split_a != XCB_NONE && !window_visible(g_split_a)) g_split_a = XCB_NONE;
+    if (g_split_b != XCB_NONE && !window_visible(g_split_b)) g_split_b = XCB_NONE;
     if (g_split_a == g_split_b) g_split_b = XCB_NONE;
 
-    if (g_split_a == XCB_NONE && g_window_count > 0) {
-        g_split_a = (g_active_win != XCB_NONE && is_registered_window(g_active_win))
-                        ? g_active_win
-                        : g_windows[g_window_count - 1].win;
-    }
+    if (g_split_a == XCB_NONE) g_split_a = window_visible(g_active_win) ? g_active_win : latest_window();
     if (g_split_b == XCB_NONE && g_window_count > 1) {
         for (int i = g_window_count - 1; i >= 0; --i) {
-            if (g_windows[i].win != g_split_a) {
+            if (!g_windows[i].minimized && g_windows[i].win != g_split_a) {
                 g_split_b = g_windows[i].win;
                 break;
             }
@@ -332,6 +350,8 @@ static int split_position(void) {
 }
 
 static void apply_layout(void) {
+    if (!window_visible(g_active_win)) g_active_win = latest_window();
+    if (g_active_win == XCB_NONE) g_show_home = true;
     update_workarea_prop();
     if (g_show_home) {
         xcb_set_input_focus(g_conn, XCB_INPUT_FOCUS_POINTER_ROOT, g_screen->root, XCB_CURRENT_TIME);
@@ -339,22 +359,22 @@ static void apply_layout(void) {
         return;
     }
 
-    if (g_layout_mode == 1 && g_window_count >= 2) {
+    if (g_layout_mode == 1 && visible_windows() >= 2) {
         ensure_split_pair();
         const int half = split_position(), after = half + LINX_SPLIT_GAP;
         int divider_x, divider_y, divider_w, divider_h;
         if (g_vp_h > g_vp_w) {
-            apply_window_rect(g_split_a, 0, LINX_PANEL_HEIGHT, g_vp_w, half, false, false);
-            apply_window_rect(g_split_b, 0, LINX_PANEL_HEIGHT + after,
+            apply_window_rect(g_split_a, 0, 0, g_vp_w, half, false, false);
+            apply_window_rect(g_split_b, 0, after,
                               g_vp_w, g_vp_h - LINX_PANEL_HEIGHT - after, false, false);
-            divider_x = 0; divider_y = LINX_PANEL_HEIGHT + half;
+            divider_x = 0; divider_y = half;
             divider_w = g_vp_w; divider_h = LINX_SPLIT_GAP;
         } else {
-            apply_window_rect(g_split_a, 0, LINX_PANEL_HEIGHT, half,
+            apply_window_rect(g_split_a, 0, 0, half,
                               g_vp_h - LINX_PANEL_HEIGHT, false, false);
-            apply_window_rect(g_split_b, after, LINX_PANEL_HEIGHT, g_vp_w - after,
+            apply_window_rect(g_split_b, after, 0, g_vp_w - after,
                               g_vp_h - LINX_PANEL_HEIGHT, false, false);
-            divider_x = half; divider_y = LINX_PANEL_HEIGHT;
+            divider_x = half; divider_y = 0;
             divider_w = LINX_SPLIT_GAP; divider_h = g_vp_h - LINX_PANEL_HEIGHT;
         }
         if (g_active_win != g_split_b) g_active_win = g_split_a;
@@ -367,19 +387,45 @@ static void apply_layout(void) {
 
     if (g_active_win != XCB_NONE && is_registered_window(g_active_win)) {
         bool full = active_fullscreen();
-        int top = full ? 0 : LINX_PANEL_HEIGHT;
-        apply_window_rect(g_active_win, 0, top, g_vp_w, g_vp_h - top, !full, full);
+        int taskbar = full ? 0 : LINX_PANEL_HEIGHT;
+        apply_window_rect(g_active_win, 0, 0, g_vp_w, g_vp_h - taskbar, !full, full);
         raise_window(g_active_win, true);
     }
     write_windows_manifest();
 }
 
+static void set_icccm_state(xcb_window_t win, uint32_t state) {
+    uint32_t values[] = {state, XCB_NONE};
+    xcb_change_property(g_conn, XCB_PROP_MODE_REPLACE, win, g_atom_wm_state,
+                        g_atom_wm_state, 32, 2, values);
+}
+
+static void restore_window(managed_win_t *entry) {
+    if (!entry->minimized) return;
+    entry->minimized = false;
+    set_icccm_state(entry->win, 1);
+    xcb_map_window(g_conn, entry->win);
+}
+
+static void minimize_window(xcb_window_t win) {
+    managed_win_t *entry = find_window(win);
+    if (!entry || entry->minimized) return;
+    entry->minimized = true;
+    set_icccm_state(win, 3);
+    xcb_change_property(g_conn, XCB_PROP_MODE_APPEND, win, g_atom_net_wm_state,
+                        XCB_ATOM_ATOM, 32, 1, &g_atom_net_wm_state_hidden);
+    xcb_unmap_window(g_conn, win);
+    apply_layout();
+}
+
 static void focus_and_maximize(xcb_window_t win, int maximize) {
-    if (!maximize || !is_registered_window(win)) {
+    managed_win_t *entry = find_window(win);
+    if (!maximize || !entry) {
         raise_window(win, true);
         return;
     }
-    if (g_layout_mode == 1 && g_window_count >= 2) {
+    restore_window(entry);
+    if (g_layout_mode == 1 && visible_windows() >= 2) {
         ensure_split_pair();
         if (win != g_split_a && win != g_split_b) {
             if (g_active_win == g_split_a) g_split_a = win;
@@ -392,8 +438,8 @@ static void focus_and_maximize(xcb_window_t win, int maximize) {
 }
 
 static void show_desktop(bool show) {
-    g_show_home = show || !g_window_count;
-    if (!g_show_home && g_active_win == XCB_NONE) g_active_win = g_windows[g_window_count - 1].win;
+    g_show_home = show || latest_window() == XCB_NONE;
+    if (!window_visible(g_active_win)) g_active_win = latest_window();
     apply_layout();
 }
 
@@ -406,10 +452,14 @@ static void set_layout(int mode, int param) {
         g_split_a = g_split_b;
         g_split_b = previous_a;
     }
-    if (mode == 2 && is_registered_window((xcb_window_t)param)) {
-        ensure_split_pair();
-        if (g_split_a != (xcb_window_t)param) g_split_b = (xcb_window_t)param;
-        g_active_win = (xcb_window_t)param;
+    if (mode == 2) {
+        managed_win_t *entry = find_window((xcb_window_t)param);
+        if (entry) {
+            restore_window(entry);
+            ensure_split_pair();
+            if (g_split_a != entry->win) g_split_b = entry->win;
+            g_active_win = entry->win;
+        }
     }
     if (g_layout_mode) show_desktop(false);
     else apply_layout();
@@ -445,7 +495,7 @@ static void unregister_window(xcb_window_t win) {
             if (g_split_a == win) g_split_a = XCB_NONE;
             if (g_split_b == win) g_split_b = XCB_NONE;
             if (g_active_win == win) {
-                g_active_win = g_window_count > 0 ? g_windows[g_window_count - 1].win : XCB_NONE;
+                g_active_win = latest_window();
             }
             if (!g_window_count) g_show_home = true;
             apply_layout();
@@ -538,6 +588,7 @@ static void handle_input_packet(const struct linx_input_packet* pkt) {
             if ((uint32_t)y >= g_vp_h) y = (int32_t)(g_vp_h - 1);
             g_last_ptr_x = x;
             g_last_ptr_y = y;
+            linx_cursor_move(x, y);
             xcb_test_fake_input(
                 g_conn, XCB_MOTION_NOTIFY, 0, XCB_CURRENT_TIME,
                 g_screen->root, (int16_t)x, (int16_t)y, 0);
@@ -560,6 +611,7 @@ static void handle_input_packet(const struct linx_input_packet* pkt) {
             xcb_flush(g_conn);
             break;
         case LINX_IN_KEYSYM:
+            if ((uint32_t)pkt->a == 0xff1bu && desktop_close_menu()) break;
             inject_keysym((uint32_t)pkt->a, (uint32_t)pkt->b);
             break;
         case LINX_IN_FOCUS_WINDOW:
@@ -591,6 +643,9 @@ static void handle_input_packet(const struct linx_input_packet* pkt) {
         case LINX_IN_RELEASE:
             release_all_mouse_buttons();
             break;
+        case LINX_IN_DESKTOP_SETTINGS:
+            desktop_settings();
+            break;
         case LINX_IN_BROWSER: {
             xcb_window_t browser = desktop_browser_window();
             if (browser != XCB_NONE) focus_and_maximize(browser, 1);
@@ -604,16 +659,21 @@ static void handle_desktop_input(desktop_input_t input) {
         case DESKTOP_HOME: show_desktop(!g_show_home); break;
         case DESKTOP_FOCUS: focus_and_maximize(input.window, 1); break;
         case DESKTOP_CLOSE: send_close_window(input.window); break;
+        case DESKTOP_MINIMIZE: minimize_window(input.window); break;
+        case DESKTOP_SPLIT_TARGET:
+            set_layout(2, (int)input.window);
+            if (visible_windows() < 2) desktop_menu();
+            break;
         case DESKTOP_SWAP: set_layout(1, 1); break;
         case DESKTOP_SPLIT:
             set_layout(g_layout_mode == 0 ? 1 : 0, 0);
-            if (g_layout_mode == 1 && g_window_count < 2) desktop_menu();
+            if (g_layout_mode == 1 && visible_windows() < 2) desktop_menu();
             break;
         case DESKTOP_RESIZE_SPLIT: {
-            if (g_layout_mode != 1 || g_window_count < 2) break;
+            if (g_layout_mode != 1 || visible_windows() < 2) break;
             bool vertical = g_vp_h > g_vp_w;
             int size = (vertical ? g_vp_h - LINX_PANEL_HEIGHT : g_vp_w) - LINX_SPLIT_GAP;
-            int position = vertical ? input.root_y - LINX_PANEL_HEIGHT : input.root_x;
+            int position = vertical ? input.root_y : input.root_x;
             int percent = (position - LINX_SPLIT_GAP / 2) * 100 / size;
             percent = percent < 25 ? 25 : percent > 75 ? 75 : percent;
             if (percent != g_split_percent) {
@@ -663,23 +723,24 @@ static uint16_t constrain_transient(xcb_window_t window, uint32_t values[4], uin
     xcb_get_geometry_reply_t *geometry = xcb_get_geometry_reply(g_conn, cookie, NULL);
     if (!geometry) return 0;
     // Some toolkits center dialogs against the whole Xvfb screen, which can extend beyond the Android viewport.
-    int top = active_fullscreen() ? 0 : LINX_PANEL_HEIGHT;
+    int work_h = active_fullscreen() ? g_vp_h : g_vp_h - LINX_PANEL_HEIGHT;
     int x = requested & XCB_CONFIG_WINDOW_X ? (int32_t)values[0] : geometry->x;
     int y = requested & XCB_CONFIG_WINDOW_Y ? (int32_t)values[1] : geometry->y;
     int w = requested & XCB_CONFIG_WINDOW_WIDTH ? (int)values[2] : geometry->width;
     int h = requested & XCB_CONFIG_WINDOW_HEIGHT ? (int)values[3] : geometry->height;
     int available_w = g_vp_w;
-    int available_h = g_vp_h - top;
+    int available_h = work_h;
     w = w > available_w ? available_w : w;
     h = h > available_h ? available_h : h;
     if (x < 0 || x + w > available_w) x = (available_w - w) / 2;
-    if (y < top || y + h > (int)g_vp_h) y = top + (available_h - h) / 2;
+    if (y < 0 || y + h > available_h) y = (available_h - h) / 2;
     values[0] = x; values[1] = y; values[2] = w; values[3] = h;
     free(geometry);
     return XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT;
 }
 
 static void handle_xcb_event(xcb_generic_event_t* ev) {
+    if (linx_cursor_event(ev)) return;
     desktop_input_t input = {0};
     if (desktop_event(ev, &input)) {
         handle_desktop_input(input);
@@ -693,6 +754,7 @@ static void handle_xcb_event(xcb_generic_event_t* ev) {
         case XCB_BUTTON_PRESS: {
             xcb_button_press_event_t *e = (xcb_button_press_event_t *)ev;
             if (is_registered_window(e->event)) {
+                desktop_close_menu();
                 if (!g_show_home && e->event != g_active_win) focus_and_maximize(e->event, 1);
                 xcb_allow_events(g_conn, XCB_ALLOW_REPLAY_POINTER, e->time);
             }
@@ -703,6 +765,7 @@ static void handle_xcb_event(xcb_generic_event_t* ev) {
             int floating = is_floating_or_popup_window(e->window);
             if (!floating) {
                 register_window(e->window);
+                set_icccm_state(e->window, 1);
                 xcb_map_window(g_conn, e->window);
                 focus_and_maximize(e->window, 1);
             } else {
@@ -747,6 +810,8 @@ static void handle_xcb_event(xcb_generic_event_t* ev) {
                 focus_and_maximize(e->window, 1);
             } else if (e->type == g_atom_net_showing_desktop) {
                 show_desktop(e->data.data32[0] != 0);
+            } else if (e->type == g_atom_wm_change_state && e->data.data32[0] == 3) {
+                minimize_window(e->window);
             } else if (e->type == g_atom_net_close_window) {
                 send_close_window(e->window);
             } else if (e->type == g_atom_net_wm_state &&
@@ -784,7 +849,8 @@ static void handle_xcb_event(xcb_generic_event_t* ev) {
         }
         case XCB_UNMAP_NOTIFY: {
             xcb_unmap_notify_event_t* e = (xcb_unmap_notify_event_t*)ev;
-            unregister_window(e->window);
+            managed_win_t *entry = find_window(e->window);
+            if (!entry || !entry->minimized || (ev->response_type & 0x80)) unregister_window(e->window);
             break;
         }
         default:
@@ -794,6 +860,9 @@ static void handle_xcb_event(xcb_generic_event_t* ev) {
 
 static void init_ewmh(void) {
     g_atom_wm_protocols            = intern_atom("WM_PROTOCOLS");
+    g_atom_wm_state                 = intern_atom("WM_STATE");
+    g_atom_wm_change_state          = intern_atom("WM_CHANGE_STATE");
+    g_atom_net_wm_state_hidden      = intern_atom("_NET_WM_STATE_HIDDEN");
     g_atom_wm_delete               = intern_atom("WM_DELETE_WINDOW");
     g_atom_utf8_string             = intern_atom("UTF8_STRING");
     g_atom_net_wm_name             = intern_atom("_NET_WM_NAME");
@@ -850,6 +919,7 @@ static void init_ewmh(void) {
         g_atom_net_wm_state_max_h,
         g_atom_net_wm_state_max_v,
         g_atom_net_wm_state_fullscreen,
+        g_atom_net_wm_state_hidden,
         g_atom_net_wm_wtype,
         g_atom_net_wm_wtype_normal,
         g_atom_net_wm_wtype_dialog
@@ -944,6 +1014,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     desktop_init(g_conn, g_screen, linx_home);
+    linx_cursor_init(g_conn, g_screen, linx_home);
     grab_shortcuts();
     init_ewmh();
     xcb_clear_area(g_conn, 0, g_screen->root, 0, 0, g_screen->width_in_pixels, g_screen->height_in_pixels);
@@ -995,9 +1066,11 @@ int main(int argc, char** argv) {
                 handle_input_packet(&pkt);
             }
         }
+        if (ret == 0) linx_cursor_sync_position();
         desktop_paint();
     }
 
+    linx_cursor_close();
     if (in_fd >= 0) close(in_fd);
     unlink(sock_path);
     if (g_wm_check_win != XCB_NONE) xcb_destroy_window(g_conn, g_wm_check_win);

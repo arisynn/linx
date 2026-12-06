@@ -1,4 +1,5 @@
 #include <jni.h>
+#include "linx_mic_session.h"
 #include <aaudio/AAudio.h>
 #include <android/log.h>
 #include <dlfcn.h>
@@ -83,12 +84,6 @@ AAudioStream* openStream(aaudio_direction_t direction, int32_t channels,
     return stream;
 }
 
-bool clientClosed(int fd) {
-    pollfd client{fd, POLLRDHUP, 0};
-    return poll(&client, 1, 0) > 0 &&
-        (client.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL));
-}
-
 void playClientStream(int fd) {
     AAudioStream* stream = openStream(AAUDIO_DIRECTION_OUTPUT, 2, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 0);
     if (!stream) stream = openStream(AAUDIO_DIRECTION_OUTPUT, 2, AAUDIO_PERFORMANCE_MODE_NONE, 0);
@@ -126,37 +121,46 @@ void playClientStream(int fd) {
     AAudioStream_close(stream);
 }
 
-void captureClientStream(int fd) {
-    // Generic capture keeps playback on the media route while a Linux app records.
-    AAudioStream* stream = openStream(AAUDIO_DIRECTION_INPUT, 1, AAUDIO_PERFORMANCE_MODE_NONE,
-                                     AAUDIO_INPUT_PRESET_GENERIC);
-    if (!stream) stream = openStream(AAUDIO_DIRECTION_INPUT, 1, AAUDIO_PERFORMANCE_MODE_NONE,
-                                    AAUDIO_INPUT_PRESET_VOICE_RECOGNITION);
-    if (!stream) return;
+std::atomic<unsigned int> activeMicrophones{0};
 
-    timeval timeout{0, 500000};
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-
-    std::array<int16_t, 480> samples;
-    while (!clientClosed(fd)) {
-        aaudio_result_t frames = AAudioStream_read(stream, samples.data(), samples.size(), kAudioTimeoutNs);
-        if (frames < 0) {
-            LOGE("AAudio read failed: %d", frames);
-            break;
-        }
-        const auto* bytes = reinterpret_cast<const uint8_t*>(samples.data());
-        size_t remaining = static_cast<size_t>(frames) * sizeof(int16_t);
-        while (remaining) {
-            ssize_t n = send(fd, bytes, remaining, MSG_NOSIGNAL);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) break;
-            bytes += n;
-            remaining -= static_cast<size_t>(n);
-        }
-        if (remaining) break;
+class MicrophoneCapture {
+public:
+    bool start() {
+        stream_ = openStream(AAUDIO_DIRECTION_INPUT, 1, AAUDIO_PERFORMANCE_MODE_NONE,
+                             AAUDIO_INPUT_PRESET_GENERIC);
+        if (!stream_) stream_ = openStream(AAUDIO_DIRECTION_INPUT, 1, AAUDIO_PERFORMANCE_MODE_NONE,
+                                           AAUDIO_INPUT_PRESET_VOICE_RECOGNITION);
+        if (!stream_) return false;
+        ++activeMicrophones;
+        return true;
     }
-    AAudioStream_requestStop(stream);
-    AAudioStream_close(stream);
+
+    bool read(int16_t* samples, unsigned int frames) {
+        for (unsigned int offset = 0; offset < frames;) {
+            auto received = AAudioStream_read(stream_, samples + offset, frames - offset, kAudioTimeoutNs);
+            if (received <= 0) {
+                LOGE("AAudio microphone read stalled or failed: %d", received);
+                return false;
+            }
+            offset += static_cast<unsigned int>(received);
+        }
+        return true;
+    }
+
+    void stop() {
+        AAudioStream_requestStop(stream_);
+        AAudioStream_close(stream_);
+        stream_ = nullptr;
+        --activeMicrophones;
+    }
+
+private:
+    AAudioStream* stream_ = nullptr;
+};
+
+void captureClientStream(int fd) {
+    MicrophoneCapture capture;
+    linx::serveMicrophone(fd, capture, 750);
 }
 
 class AudioServer {
@@ -296,4 +300,10 @@ Java_dev_linx_app_nativebridge_LinxAudioBridge_nativeStartMicServer(
 extern "C" JNIEXPORT void JNICALL
 Java_dev_linx_app_nativebridge_LinxAudioBridge_nativeStopMicServer(JNIEnv*, jclass) {
     microphone().stop();
+}
+
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_linx_app_nativebridge_LinxAudioBridge_nativeIsMicrophoneRecording(JNIEnv*, jclass) {
+    return activeMicrophones.load() ? JNI_TRUE : JNI_FALSE;
 }

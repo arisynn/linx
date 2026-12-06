@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <alsa/asoundlib.h>
 #include <alsa/pcm_external.h>
+#include "linx_audio_protocol.h"
 #include <errno.h>
 #include <poll.h>
 #include <stdbool.h>
@@ -92,6 +93,7 @@ static int linx_connect(linx_pcm_t* ctx) {
     } else {
         setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     }
 
     ctx->fd = fd;
@@ -269,23 +271,25 @@ static snd_pcm_sframes_t linx_transfer_capture(
     const size_t out_frame_bytes = (size_t)ch * 2;
     uint8_t* dst = (uint8_t*)areas[0].addr + (areas[0].first / 8) + offset * out_frame_bytes;
 
-    if (ch == 1) {
-        int err = transfer_bytes(ctx, dst, (size_t)size * 2, true);
+    int16_t mono_chunk[LINX_MIC_MAX_FRAMES];
+    snd_pcm_uframes_t done = 0;
+    while (done < size) {
+        unsigned int n = (size - done > LINX_MIC_MAX_FRAMES)
+                         ? LINX_MIC_MAX_FRAMES : (unsigned int)(size - done);
+        uint8_t request[2];
+        linx_mic_request(request, n);
+        int err = transfer_bytes(ctx, request, sizeof(request), false);
         if (err < 0) return err;
-    } else {
-        int16_t mono_chunk[512];
-        snd_pcm_uframes_t done = 0;
-        while (done < size) {
-            snd_pcm_uframes_t n = size - done;
-            if (n > 512) n = 512;
-            int err = transfer_bytes(ctx, (uint8_t*)mono_chunk, (size_t)n * 2, true);
-            if (err < 0) return err;
+        uint8_t* target = ch == 1 ? dst + done * 2 : (uint8_t*)mono_chunk;
+        err = transfer_bytes(ctx, target, n * 2u, true);
+        if (err < 0) return err;
+        if (ch == 2) {
             int16_t* stereo_out = (int16_t*)(dst + done * 4);
-            for (snd_pcm_uframes_t i = 0; i < n; ++i) {
+            for (unsigned int i = 0; i < n; ++i) {
                 stereo_out[i * 2] = stereo_out[i * 2 + 1] = mono_chunk[i];
             }
-            done += n;
         }
+        done += n;
     }
 
     ctx->transferred_frames += (uint64_t)size;

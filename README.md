@@ -4,12 +4,13 @@ Linx runs Arch Linux ARM64 desktop apps on Android. It uses a rootless, Zero-PRo
 
 ## Using Linx
 
-- In **Settings**, import the Arch Linux ARM64 rootfs and the X11 bundle produced by the runtime workflows. Open **Linux desktop** from Workspace. Install Firefox and other desktop programs from Terminal with `pkg`.
-- The X11 **Apps** menu discovers Linux desktop entries. Use the panel to switch windows, show the desktop, close the focused window, or tile two Linux windows. Drag the divider to adjust the split. The layout tiles side by side in landscape and stacks in portrait. The window manager also handles `Alt+Tab`, `Alt+F4`, `Alt+D` (desktop), and `Alt+F12` (launcher).
-- Move one finger to aim and tap to click. Press and hold, or double-tap and drag, to hold the left button. Tap with two fingers for a right click and with three for a middle click. Move two fingers to scroll or pinch to zoom. **Display controls** has explicit mouse buttons, a left-button lock, a keyboard toggle, and a PTY split.
-- **Settings → Appearance** synchronizes Light, Dark, or System appearance with the Linx desktop when it is open. The Android File Manager remains available from the workspace tabs and the desktop dock.
-- Linx starts the Android speaker bridge automatically. In **Settings → Audio & Microphone**, tap **Allow microphone** once. Linux ALSA applications can then open the default input and output directly. **Test microphone and speaker** records a short clip in memory and plays it back using the Linux default ALSA device.
-- The built-in PTY, Firefox URL handoff, shared storage, and Shizuku `rish` are available from the same session.
+- In **Settings**, import the Arch Linux ARM64 rootfs and the X11 bundle produced by the runtime workflows, then open **Linux desktop**. The desktop has its own launcher, bottom taskbar, window switcher, and right-click menus. **Desktop settings** saves the wallpaper, theme, and taskbar alignment in the Linx session.
+- **Terminal** on the desktop opens xterm as a Linux window. New X11 bundles include xterm. On an existing bundle, choose **Install X11 Terminal** from the shortcut when prompted. The Android PTY and the split PTY remain accessible from Linx.
+- **Keyboard** on the Android input bar opens the IME in one tap. The bar also offers explicit right click, drag lock, and display controls. In display controls, **Trackpad** uses relative movement and **Touch** taps directly on the desktop. Hold in Touch mode to open an X11 context menu.
+- Use the taskbar to minimize or restore windows. Right-click a task for window actions. Split tiles side by side in landscape and stacks in portrait. Drag the divider to resize the panes. Keyboard shortcuts include `Alt+Tab`, `Alt+F4`, `Alt+D`, and `Alt+F12`.
+- **Audio & Microphone** reports when Linx is recording. After you allow microphone access, Linux capture requests start AAudio automatically. Capture closes shortly after the last read, even if a Linux program keeps the device open.
+- For screen sharing, tap **Share desktop** on the input bar, then **Start sharing**. Add the copied link as a **Browser Source** in OBS on the same Wi-Fi or Ethernet network. The link shows the X11 desktop and its cursor as MJPEG video at up to 12 fps. Audio remains on the local Android route. **Stop sharing** closes the link and disconnects viewers.
+- The Android File Manager, Firefox URL handoff, shared storage, and Shizuku `rish` are available from Linx.
 
 ## Build from source
 

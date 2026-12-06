@@ -1,5 +1,6 @@
 package dev.linx.app.nativebridge
 
+import android.graphics.Bitmap
 import android.view.Surface
 
 object LinxSurfaceBridge {
@@ -17,13 +18,17 @@ object LinxSurfaceBridge {
     private const val IN_MENU = 12
     private const val IN_RELEASE = 13
     private const val IN_BROWSER = 14
+    private const val IN_DESKTOP_SETTINGS = 15
 
     init {
         System.loadLibrary("linx_engine")
     }
 
     @JvmStatic
-    external fun nativeBlitXwdToSurface(fbPath: String, surface: Surface, cropW: Int, cropH: Int): Int
+    external fun nativeBlitXwdToSurface(fbPath: String, cursorPath: String, surface: Surface, cropW: Int, cropH: Int): Int
+
+    @JvmStatic
+    external fun nativeCaptureDesktop(fbPath: String, cursorPath: String, width: Int, height: Int, bitmap: Bitmap): Boolean
 
     @JvmStatic
     external fun nativeReleaseFb()
@@ -84,5 +89,8 @@ object LinxSurfaceBridge {
 
     fun releaseButtons(sockPath: String) {
         nativeSendInputPacket(sockPath, IN_RELEASE, 0, 0, 0)
+    }
+    fun openDesktopSettings(sockPath: String) {
+        nativeSendInputPacket(sockPath, IN_DESKTOP_SETTINGS, 0, 0, 0)
     }
 }

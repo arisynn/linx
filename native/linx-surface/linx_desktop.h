@@ -5,18 +5,19 @@
 #include <xcb/xcb.h>
 
 #define MAX_WINDOWS 64
-#define LINX_PANEL_HEIGHT 52
+#define LINX_PANEL_HEIGHT 62
 #define LINX_SPLIT_GAP 12
 
 typedef struct {
     xcb_window_t win;
     char title[160];
     bool fullscreen;
+    bool minimized;
 } managed_win_t;
 
 typedef enum {
     DESKTOP_NONE, DESKTOP_HOME, DESKTOP_FOCUS, DESKTOP_CLOSE,
-    DESKTOP_SPLIT, DESKTOP_SWAP, DESKTOP_RESIZE_SPLIT
+    DESKTOP_SPLIT, DESKTOP_SWAP, DESKTOP_RESIZE_SPLIT, DESKTOP_MINIMIZE, DESKTOP_SPLIT_TARGET
 } desktop_action_t;
 
 typedef struct {
@@ -31,6 +32,8 @@ void desktop_update(int width, int height, const managed_win_t *windows, int cou
 void desktop_divider(int x, int y, int width, int height);
 void desktop_set_theme(bool light);
 void desktop_menu(void);
+void desktop_settings(void);
+bool desktop_close_menu(void);
 bool desktop_owns(xcb_window_t window);
 void desktop_dismiss_outside(int x, int y);
 xcb_window_t desktop_browser_window(void);

@@ -16,4 +16,6 @@ object LinxAudioBridge {
 
     @JvmStatic
     external fun nativeStopMicServer()
+    @JvmStatic
+    external fun nativeIsMicrophoneRecording(): Boolean
 }

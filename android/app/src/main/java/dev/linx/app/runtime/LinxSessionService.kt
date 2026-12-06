@@ -12,6 +12,10 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import dev.linx.app.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class LinxSessionService : Service() {
 
@@ -19,6 +23,7 @@ class LinxSessionService : Service() {
         private const val CHANNEL_ID = "linx_session_channel"
         private const val NOTIF_ID = 1001
         const val ACTION_STOP = "dev.linx.app.ACTION_STOP_SESSION"
+        private const val ACTION_STOP_SHARE = "dev.linx.app.ACTION_STOP_SCREEN_SHARE"
 
         fun start(context: Context) {
             val intent = Intent(context, LinxSessionService::class.java)
@@ -34,9 +39,19 @@ class LinxSessionService : Service() {
         }
     }
 
+    private val notificationScope = CoroutineScope(Dispatchers.Main.immediate)
+    private var promoted = false
+
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        notificationScope.launch {
+            LinxScreenShare.url.collect {
+                if (promoted) {
+                    getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification())
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -47,6 +62,10 @@ class LinxSessionService : Service() {
             return START_NOT_STICKY
         }
 
+        if (intent?.action == ACTION_STOP_SHARE && promoted) {
+            LinxScreenShare.stop()
+            return START_STICKY
+        }
         val env = LinxEnvironment(applicationContext)
         var enableMic = intent != null && env.hasMicrophoneAccess()
         val notification = buildNotification()
@@ -65,11 +84,15 @@ class LinxSessionService : Service() {
         } else {
             startForeground(NOTIF_ID, notification)
         }
+        promoted = true
         LinxAudioSession.configure(env, enableMic)
         return START_STICKY
     }
 
     override fun onDestroy() {
+        promoted = false
+        notificationScope.cancel()
+        LinxScreenShare.stop()
         LinxAudioSession.stop()
         super.onDestroy()
     }
@@ -111,14 +134,20 @@ class LinxSessionService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val sharing = LinxScreenShare.url.value != null
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle("Linx")
-            .setContentText("Session active in background")
+            .setContentText(if (sharing) "Linux desktop sharing is active" else "Session active in background")
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openPending)
             .addAction(0, "Exit", stopPending)
-            .build()
+        if (sharing) {
+            val stopShare = Intent(this, LinxSessionService::class.java).apply { action = ACTION_STOP_SHARE }
+            val sharePending = PendingIntent.getService(this, 2, stopShare, PendingIntent.FLAG_IMMUTABLE)
+            notification.addAction(0, "Stop sharing", sharePending)
+        }
+        return notification.build()
     }
 }

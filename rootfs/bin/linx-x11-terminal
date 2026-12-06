@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+
+bg='#111b2b'
+fg='#e7f2ff'
+cursor='#94f1d0'
+if [[ "${1:-}" == --light ]]; then
+    bg='#edf4f7'
+    fg='#17263b'
+    cursor='#126047'
+fi
+
+exec xterm -T "Linx Terminal" -fa "DejaVu Sans Mono" -fs 11 -sb -rightbar -sl 5000 -ut -u8 \
+    -bg "$bg" -fg "$fg" -cr "$cursor" -e /usr/bin/bash -l

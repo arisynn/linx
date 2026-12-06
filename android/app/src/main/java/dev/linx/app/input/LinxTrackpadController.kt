@@ -65,6 +65,7 @@ class LinxTrackpadController(
 
     private var lastSingleTapTimeMs = -10_000L
     private var isTapDragging = false
+    private var directStart: TouchPoint? = null
     private var pinchActive = false
     private var usedMultitouchMotion = false
 
@@ -112,6 +113,7 @@ class LinxTrackpadController(
             usedMultitouchMotion = false
             twoFingerAccumMove = 0f
             handledClickDuringGesture = false
+            directStart = null
 
             if (mode == InputMode.TRACKPAD &&
                 points.size == 1 &&
@@ -122,11 +124,8 @@ class LinxTrackpadController(
                 lastSingleTapTimeMs = -10_000L
                 events.add(PointerEventOut.ButtonDown(MouseButton.LEFT, cursorX, cursorY))
             } else if (mode == InputMode.DIRECT_TOUCH && points.size == 1) {
-                val p = points[0]
-                cursorX = p.x.coerceIn(0f, surfaceWidth - 1f)
-                cursorY = p.y.coerceIn(0f, surfaceHeight - 1f)
-                events.add(PointerEventOut.Move(cursorX, cursorY, 0f, 0f))
-                events.add(PointerEventOut.ButtonDown(MouseButton.LEFT, cursorX, cursorY))
+                directStart = points[0]
+                events.add(moveDirect(points[0]))
             }
         } else {
             if (points.size > maxPointersInGesture) {
@@ -162,18 +161,22 @@ class LinxTrackpadController(
     }
 
     fun onHoldTimeout(timeMs: Long): List<PointerEventOut> {
-        if (mode != InputMode.TRACKPAD || lastPoints.size != 1 || maxPointersInGesture != 1 ||
-            isTapDragging || totalMoveDist > HOLD_SLOP_PX * touchScale ||
+        if (lastPoints.size != 1 || maxPointersInGesture != 1 ||
+            isTapDragging || handledClickDuringGesture || totalMoveDist > HOLD_SLOP_PX * touchScale ||
             timeMs - gestureStartTimeMs < HOLD_DURATION_MS
         ) return emptyList()
 
+        if (mode == InputMode.DIRECT_TOUCH) {
+            handledClickDuringGesture = true
+            return listOf(PointerEventOut.Click(MouseButton.RIGHT, cursorX, cursorY))
+        }
         isTapDragging = true
         lastSingleTapTimeMs = -10_000L
         return listOf(PointerEventOut.ButtonDown(MouseButton.LEFT, cursorX, cursorY))
     }
 
     fun onCancel(): List<PointerEventOut> {
-        val release = isTapDragging || (mode == InputMode.DIRECT_TOUCH && lastPoints.isNotEmpty())
+        val release = isTapDragging
         lastPoints.clear()
         isTapDragging = false
         lastSingleTapTimeMs = -10_000L
@@ -185,13 +188,18 @@ class LinxTrackpadController(
         val events = mutableListOf<PointerEventOut>()
 
         if (mode == InputMode.DIRECT_TOUCH && points.size == 1) {
-            val p = points[0]
-            val dx = p.x - cursorX
-            val dy = p.y - cursorY
-            cursorX = p.x.coerceIn(0f, surfaceWidth - 1f)
-            cursorY = p.y.coerceIn(0f, surfaceHeight - 1f)
-            totalMoveDist += hypot(dx, dy)
-            events.add(PointerEventOut.Move(cursorX, cursorY, dx, dy))
+            val point = points[0]
+            directStart?.let { start ->
+                totalMoveDist = distance(start, point)
+                if (!isTapDragging && maxPointersInGesture == 1 && !handledClickDuringGesture &&
+                    totalMoveDist > HOLD_SLOP_PX * touchScale
+                ) {
+                    events.add(moveDirect(start))
+                    events.add(PointerEventOut.ButtonDown(MouseButton.LEFT, cursorX, cursorY))
+                    isTapDragging = true
+                }
+            }
+            events.add(moveDirect(point))
             syncPoints(points)
             return events
         }
@@ -291,26 +299,24 @@ class LinxTrackpadController(
         }
 
         if (remainingPoints.isEmpty()) {
-            if (mode == InputMode.DIRECT_TOUCH && lastPoints.isNotEmpty()) {
-                events.add(PointerEventOut.ButtonUp(MouseButton.LEFT, cursorX, cursorY))
-            } else {
-                val duration = timeMs - gestureStartTimeMs
+            val duration = timeMs - gestureStartTimeMs
 
-                if (isTapDragging) {
-                    isTapDragging = false
-                    events.add(PointerEventOut.ButtonUp(MouseButton.LEFT, cursorX, cursorY))
-                } else if (!handledClickDuringGesture && !usedMultitouchMotion) {
-                    when (maxPointersInGesture) {
-                        1 -> if (duration in 0..TAP_MAX_DURATION_MS && totalMoveDist <= TAP_MAX_SLOP_PX * touchScale) {
-                            lastSingleTapTimeMs = timeMs
-                            events.add(PointerEventOut.Click(MouseButton.LEFT, cursorX, cursorY))
-                        }
-                        2 -> if (duration <= TWO_FINGER_TAP_MAX_DURATION_MS && totalMoveDist <= TWO_FINGER_TAP_SLOP_PX * touchScale) {
-                            events.add(PointerEventOut.Click(MouseButton.RIGHT, cursorX, cursorY))
-                        }
-                        3 -> if (duration <= TWO_FINGER_TAP_MAX_DURATION_MS && totalMoveDist <= TWO_FINGER_TAP_SLOP_PX * touchScale) {
-                            events.add(PointerEventOut.Click(MouseButton.MIDDLE, cursorX, cursorY))
-                        }
+            if (isTapDragging) {
+                isTapDragging = false
+                events.add(PointerEventOut.ButtonUp(MouseButton.LEFT, cursorX, cursorY))
+            } else if (!handledClickDuringGesture && !usedMultitouchMotion) {
+                when (maxPointersInGesture) {
+                    1 -> if (mode == InputMode.DIRECT_TOUCH ||
+                        duration in 0..TAP_MAX_DURATION_MS && totalMoveDist <= TAP_MAX_SLOP_PX * touchScale
+                    ) {
+                        lastSingleTapTimeMs = timeMs
+                        events.add(PointerEventOut.Click(MouseButton.LEFT, cursorX, cursorY))
+                    }
+                    2 -> if (duration <= TWO_FINGER_TAP_MAX_DURATION_MS && totalMoveDist <= TWO_FINGER_TAP_SLOP_PX * touchScale) {
+                        events.add(PointerEventOut.Click(MouseButton.RIGHT, cursorX, cursorY))
+                    }
+                    3 -> if (duration <= TWO_FINGER_TAP_MAX_DURATION_MS && totalMoveDist <= TWO_FINGER_TAP_SLOP_PX * touchScale) {
+                        events.add(PointerEventOut.Click(MouseButton.MIDDLE, cursorX, cursorY))
                     }
                 }
             }
@@ -333,6 +339,15 @@ class LinxTrackpadController(
         }
 
         return events
+    }
+
+    private fun moveDirect(point: TouchPoint): PointerEventOut.Move {
+        val x = (point.x * motionScaleX).coerceIn(0f, surfaceWidth - 1f)
+        val y = (point.y * motionScaleY).coerceIn(0f, surfaceHeight - 1f)
+        val output = PointerEventOut.Move(x, y, x - cursorX, y - cursorY)
+        cursorX = x
+        cursorY = y
+        return output
     }
 
     private fun syncPoints(points: List<TouchPoint>) {

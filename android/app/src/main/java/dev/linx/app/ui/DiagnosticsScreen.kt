@@ -59,6 +59,7 @@ fun DiagnosticsScreen(
     rootfsInstalled: Boolean,
     storageGranted: Boolean,
     audioState: LinxAudioState,
+    microphoneRecording: Boolean,
     audioTestRunning: Boolean,
     audioTestResult: String,
     shizukuInstalled: Boolean,
@@ -204,7 +205,8 @@ fun DiagnosticsScreen(
             InfoRow(
                 label = "Microphone",
                 value = when {
-                    audioState.microphoneReady -> "Ready when an app records"
+                    microphoneRecording -> "Recording"
+                    audioState.microphoneReady -> "Idle · starts on demand"
                     audioState.microphoneAllowed -> "Unavailable"
                     else -> "Permission needed"
                 },

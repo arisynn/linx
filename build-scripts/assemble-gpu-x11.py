@@ -14,9 +14,9 @@ import urllib.request
 from pathlib import Path
 
 MIRRORS = [
-    "http://mirror.archlinuxarm.org/aarch64",
-    "http://fl.us.mirror.archlinuxarm.org/aarch64",
-    "http://de.mirror.archlinuxarm.org/aarch64",
+    "https://mirror.archlinuxarm.org/aarch64",
+    "https://mirrors.dotsrc.org/archlinuxarm/aarch64",
+    "https://de3.mirror.archlinuxarm.org/aarch64",
 ]
 
 GPU_X11_PACKAGES = [
@@ -25,6 +25,8 @@ GPU_X11_PACKAGES = [
     "xorg-xkbcomp",
     "xkeyboard-config",
     "xorg-xauth",
+    "xterm",
+    "ttf-dejavu",
     "libxcb",
     "xcb-util-keysyms",
     "libx11",

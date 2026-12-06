@@ -131,4 +131,35 @@ class LinxTrackpadControllerTest {
         assertTrue(ctrl.onUp(moved.take(1), 200L).isEmpty())
         assertTrue(ctrl.onUp(emptyList(), 220L).isEmpty())
     }
+    @Test
+    fun touchTapClicksInScaledX11Coordinates() {
+        val controller = LinxTrackpadController(mode = InputMode.DIRECT_TOUCH, motionScaleX = 2f, motionScaleY = 1.5f)
+        val move = controller.onDown(listOf(TouchPoint(1, 20f, 30f)), 100).single() as PointerEventOut.Move
+        assertEquals(40f, move.x)
+        assertEquals(45f, move.y)
+        assertEquals(listOf(PointerEventOut.Click(MouseButton.LEFT, 40f, 45f)), controller.onUp(emptyList(), 170))
+    }
+
+    @Test
+    fun touchHoldOpensContextMenuWithoutClickingFirst() {
+        val controller = LinxTrackpadController(mode = InputMode.DIRECT_TOUCH)
+        controller.onDown(listOf(TouchPoint(1, 70f, 80f)), 200)
+        assertEquals(
+            listOf(PointerEventOut.Click(MouseButton.RIGHT, 70f, 80f)),
+            controller.onHoldTimeout(200 + LinxTrackpadController.HOLD_DURATION_MS)
+        )
+        assertTrue(controller.onUp(emptyList(), 750).isEmpty())
+    }
+
+    @Test
+    fun touchDragPressesAtInitialPointAndReleasesAtDestination() {
+        val controller = LinxTrackpadController(mode = InputMode.DIRECT_TOUCH)
+        controller.onDown(listOf(TouchPoint(1, 20f, 45f)), 50)
+        val moving = controller.onMove(listOf(TouchPoint(1, 70f, 60f)))
+        assertEquals(PointerEventOut.ButtonDown(MouseButton.LEFT, 20f, 45f), moving[1])
+        assertEquals(
+            listOf(PointerEventOut.ButtonUp(MouseButton.LEFT, 70f, 60f)),
+            controller.onUp(emptyList(), 300)
+        )
+    }
 }

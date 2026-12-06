@@ -14,13 +14,10 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -30,12 +27,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -43,13 +37,13 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import dev.linx.app.input.InputMode
 import dev.linx.app.input.LinxTrackpadController
 import dev.linx.app.input.MouseButton
 import dev.linx.app.input.PointerEventOut
@@ -58,6 +52,7 @@ import dev.linx.app.nativebridge.LinxSurfaceBridge as X11
 import dev.linx.app.runtime.LinxAudioSession
 import dev.linx.app.runtime.LinxEnvironment
 import dev.linx.app.runtime.LinxSessionManager
+import dev.linx.app.runtime.LinxScreenShare
 import dev.linx.app.terminal.TerminalInputView
 import dev.linx.app.ui.TerminalScreen
 import dev.linx.app.ui.theme.LinxAppearance
@@ -266,12 +261,20 @@ private fun LinxDisplay(
     val scope = rememberCoroutineScope()
     val dark = LocalLinxDark.current
     val pointer = remember(socketPath) { X11Pointer(socketPath) }
+    val prefs = remember(context) { context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE) }
+    var directTouch by rememberSaveable { mutableStateOf(prefs.getBoolean("direct_touch", false)) }
+    val shareUrl by LinxScreenShare.url.collectAsState()
+    var sharingSheet by rememberSaveable { mutableStateOf(false) }
+    var sharingError by remember { mutableStateOf<String?>(null) }
+    var installingTerminal by remember { mutableStateOf(false) }
+    var terminalInstallError by remember { mutableStateOf<String?>(null) }
+    var shareStarting by remember { mutableStateOf(false) }
+    var linkCopied by remember { mutableStateOf(false) }
     val trackpad = remember { LinxTrackpadController() }
     var surface by remember { mutableStateOf<Surface?>(null) }
     var ime by remember { mutableStateOf<TerminalInputView?>(null) }
     var hold by remember { mutableStateOf<Job?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
-    var cursor by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
     var controls by rememberSaveable { mutableStateOf(false) }
     var terminalSplit by rememberSaveable { mutableStateOf(false) }
     var holdLatched by remember { mutableStateOf(false) }
@@ -279,7 +282,6 @@ private fun LinxDisplay(
     var keyboardRequested by remember { mutableStateOf(false) }
     var ctrl by remember { mutableStateOf(false) }
     var alt by remember { mutableStateOf(false) }
-    var panelPosition by rememberSaveable { mutableFloatStateOf(0.6f) }
     var startupExpired by remember { mutableStateOf(false) }
     var restartCount by remember { mutableIntStateOf(0) }
     var canvas by remember { mutableStateOf(IntSize.Zero) }
@@ -303,7 +305,6 @@ private fun LinxDisplay(
         (if (landscape) profileShort else profileLong).coerceAtMost(canvasH)
     }
     val crop by rememberUpdatedState(IntSize(width, height))
-    val displayHeight by rememberUpdatedState(size.height)
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
     var wasImeVisible by remember { mutableStateOf(false) }
 
@@ -347,6 +348,7 @@ private fun LinxDisplay(
     }
 
     val fbPath = remember(env) { File(env.tmpDir, "fb/Xvfb_screen0").absolutePath }
+    val cursorPath = remember(env) { File(env.tmpDir, "linx_cursor.bin").absolutePath }
     val socketFile = remember(socketPath) { File(socketPath) }
     LaunchedEffect(surface, resumed) {
         val screen = surface ?: return@LaunchedEffect
@@ -356,7 +358,7 @@ private fun LinxDisplay(
         while (isActive && screen.isValid) {
             val dimensions = crop
             val result = withContext(Dispatchers.Default) {
-                if (socketFile.exists()) X11.nativeBlitXwdToSurface(fbPath, screen, dimensions.width, dimensions.height) else 0
+                if (socketFile.exists()) X11.nativeBlitXwdToSurface(fbPath, cursorPath, screen, dimensions.width, dimensions.height) else 0
             }
             if (result != 0) {
                 canvas = IntSize(result ushr 16, result and 0xffff)
@@ -391,6 +393,27 @@ private fun LinxDisplay(
             if (url.isNotBlank()) onOpenUrl(url)
             when (destination) {
                 "terminal" -> { onOpenTab(1); break }
+                "install_terminal" -> if (!installingTerminal) {
+                    terminalInstallError = null
+                    installingTerminal = true
+                    scope.launch {
+                        try {
+                            val installedTerminal = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val install = env.runLinuxCommandAsync("pkg install -y xterm ttf-dejavu")
+                                        ?: return@runCatching false
+                                    install.inputStream.bufferedReader().useLines { lines -> lines.forEach { } }
+                                    install.waitFor() == 0 &&
+                                        File(env.rootfsDir, "usr/bin/xterm").canExecute()
+                                }.getOrDefault(false)
+                            }
+                            if (installedTerminal) env.runLinuxCommandAsync("DISPLAY=:0 nohup linx-x11-terminal >/tmp/linx_terminal.log 2>&1 &")
+                            else terminalInstallError = "The X11 terminal package could not be downloaded. Check the network and try from the desktop shortcut again."
+                        } finally {
+                            installingTerminal = false
+                        }
+                    }
+                }
                 "files" -> { onOpenTab(2); break }
                 "settings" -> { onOpenTab(3); break }
             }
@@ -401,11 +424,15 @@ private fun LinxDisplay(
     LaunchedEffect(width, height, isReady, resumed) {
         releasePointer()
         trackpad.updateSurfaceSize(width.toFloat(), height.toFloat())
-        cursor = Offset(trackpad.cursorX / width, trackpad.cursorY / height)
         if (isReady && resumed) {
             X11.setViewport(socketPath, width, height)
+            LinxScreenShare.updateViewport(width, height)
             pointer.move(trackpad.cursorX, trackpad.cursorY)
         }
+    }
+    LaunchedEffect(directTouch) {
+        releasePointer()
+        trackpad.mode = if (directTouch) InputMode.DIRECT_TOUCH else InputMode.TRACKPAD
     }
     LaunchedEffect(size, width, height, speed, request.naturalScroll, density.density) {
         trackpad.motionScaleX = width.toFloat() / size.width.coerceAtLeast(1)
@@ -445,8 +472,9 @@ private fun LinxDisplay(
         if (!imeVisible && wasImeVisible) keyboardRequested = false
         wasImeVisible = imeVisible
     }
-    BackHandler(enabled = controls || keyboardRequested || terminalSplit) {
+    BackHandler(enabled = sharingSheet || controls || keyboardRequested || terminalSplit) {
         when {
+            sharingSheet -> sharingSheet = false
             controls -> controls = false
             keyboardRequested -> keyboardRequested = false
             else -> terminalSplit = false
@@ -455,7 +483,6 @@ private fun LinxDisplay(
 
     fun output(events: List<PointerEventOut>) {
         if (events.isEmpty()) return
-        cursor = Offset(trackpad.cursorX / width, trackpad.cursorY / height)
         pointer.dispatch(events, holdLatched)
         if (events.any { it is PointerEventOut.ButtonDown || it is PointerEventOut.Click && it.button != MouseButton.LEFT }) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -514,21 +541,6 @@ private fun LinxDisplay(
                     }
                     true
                 })
-                // Xvfb's framebuffer does not include the hardware cursor.
-                Canvas(Modifier.fillMaxSize()) {
-                    val x = cursor.x.coerceIn(0f, 1f) * this.size.width
-                    val y = cursor.y.coerceIn(0f, 1f) * this.size.height
-                    val scale = 15.dp.toPx() / 18
-                    val arrow = Path().apply {
-                        moveTo(x, y)
-                        lineTo(x + 13 * scale, y + 11 * scale)
-                        lineTo(x + 7 * scale, y + 12 * scale)
-                        lineTo(x + 4 * scale, y + 17 * scale)
-                        close()
-                    }
-                    drawPath(arrow, if (holdLatched) Color(0xff9ae6be) else Color.White)
-                    drawPath(arrow, Color(0xff101b25), style = Stroke(1.5.dp.toPx()))
-                }
             } else {
                 val installed = env.isX11Installed() && env.isRootfsInstalled()
                 Surface(
@@ -555,42 +567,27 @@ private fun LinxDisplay(
                 }
             }
 
-            val handleHeight = with(density) { 54.dp.roundToPx() }
-            val handleOffset = ((size.height - handleHeight).coerceAtLeast(0) * panelPosition).roundToInt()
-            if (isReady) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
-                    shadowElevation = 5.dp,
-                    modifier = Modifier.align(Alignment.TopEnd).offset { IntOffset(0, handleOffset) }
-                        .pointerInput(Unit) {
-                            detectVerticalDragGestures { change, dy ->
-                                change.consume()
-                                val range = (displayHeight - handleHeight).coerceAtLeast(1)
-                                panelPosition = (panelPosition + dy / range).coerceIn(0.05f, 0.95f)
-                            }
-                        }
-                ) {
-                    IconButton(
-                        onClick = {
-                            if (holdLatched) {
-                                X11.sendButtonUp(socketPath, 1)
-                                holdLatched = false
-                            } else {
-                                controls = true
-                            }
-                        },
-                        modifier = Modifier.size(48.dp, 54.dp)
-                    ) {
-                        Icon(
-                            if (holdLatched) Icons.Rounded.Lock else Icons.Rounded.Tune,
-                            if (holdLatched) "Release left button" else "Display controls",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
         }
+    }
+
+    fun toggleKeyboard() {
+        controls = false
+        keyboardRequested = terminalSplit || !(keyboardRequested || imeVisible)
+        terminalSplit = false
+    }
+
+    fun toggleHold() {
+        val next = !holdLatched
+        pointer.move(trackpad.cursorX, trackpad.cursorY)
+        if (next) X11.sendButtonDown(socketPath, 1) else X11.sendButtonUp(socketPath, 1)
+        holdLatched = next
+    }
+
+    fun rightClick() {
+        if (holdLatched) toggleHold()
+        pointer.move(trackpad.cursorX, trackpad.cursorY)
+        X11.sendClick(socketPath, 3)
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
@@ -606,6 +603,51 @@ private fun LinxDisplay(
             Box(Modifier.weight(0.45f)) { SplitTerminal(env, onOpenUrl) }
         } else {
             display(Modifier.fillMaxWidth().weight(1f))
+        }
+        if (isReady) {
+            HorizontalDivider()
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = ::toggleKeyboard,
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        val showing = keyboardRequested || imeVisible
+                        Icon(if (showing) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard, null, Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (showing) "Hide keys" else "Keyboard", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = ::rightClick) {
+                        Icon(Icons.Rounded.Mouse, "Right click")
+                    }
+                    IconButton(onClick = ::toggleHold) {
+                        Icon(
+                            if (holdLatched) Icons.Rounded.Lock else Icons.Rounded.PanTool,
+                            if (holdLatched) "Release left button" else "Hold left button",
+                            tint = if (holdLatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(onClick = {
+                        sharingError = null
+                        linkCopied = false
+                        sharingSheet = true
+                    }) {
+                        Icon(
+                            if (shareUrl != null) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                            if (shareUrl != null) "Desktop sharing is active" else "Share desktop",
+                            tint = if (shareUrl != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(onClick = { controls = true }) {
+                        Icon(Icons.Rounded.Tune, "Display controls")
+                    }
+                }
+            }
         }
         if (keyboardRequested && !terminalSplit) {
             Surface(tonalElevation = 2.dp) {
@@ -623,6 +665,61 @@ private fun LinxDisplay(
                     }
                     AssistChip(onClick = { sendText(clipboard.getText()?.text.orEmpty()) }, label = { Text("Paste") })
                     IconButton(onClick = { keyboardRequested = false }) { Icon(Icons.Rounded.KeyboardHide, "Hide keyboard") }
+                }
+            }
+        }
+    }
+
+    if (installingTerminal || terminalInstallError != null) {
+        AlertDialog(
+            onDismissRequest = { if (!installingTerminal) terminalInstallError = null },
+            title = { Text("X11 Terminal") },
+            text = {
+                if (installingTerminal) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Installing the Linux terminal.")
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                } else Text(terminalInstallError.orEmpty())
+            },
+            confirmButton = {
+                if (!installingTerminal) TextButton(onClick = { terminalInstallError = null }) { Text("Close") }
+            }
+        )
+    }
+
+    if (sharingSheet) {
+        ModalBottomSheet(onDismissRequest = { sharingSheet = false }) {
+            Column(
+                Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 22.dp, end = 22.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Share Linux desktop", style = MaterialTheme.typography.headlineMedium)
+                val link = shareUrl
+                if (link != null) {
+                    Text("Add this link to an OBS Browser Source on the same local network.")
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.medium) {
+                        Text(link, Modifier.fillMaxWidth().padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { clipboard.setText(AnnotatedString(link)); linkCopied = true }) {
+                            Text(if (linkCopied) "Copied" else "Copy link")
+                        }
+                        OutlinedButton(onClick = { LinxScreenShare.stop(); linkCopied = false }) { Text("Stop sharing") }
+                    }
+                } else {
+                    Text("Send the Linux display and cursor as live video to another device on your Wi-Fi or Ethernet.")
+                    sharingError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    Button(
+                        enabled = isReady && !shareStarting,
+                        onClick = {
+                            shareStarting = true
+                            scope.launch {
+                                sharingError = withContext(Dispatchers.IO) { LinxScreenShare.start(context, env, width, height) }
+                                shareStarting = false
+                            }
+                        }
+                    ) { Text(if (shareStarting) "Starting" else "Start sharing") }
                 }
             }
         }
@@ -651,18 +748,24 @@ private fun LinxDisplay(
                         modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)
                     ) { Text("Middle click") }
                 }
-                FilledTonalButton(
-                    onClick = {
-                        val next = !holdLatched
-                        pointer.move(trackpad.cursorX, trackpad.cursorY)
-                        if (next) X11.sendButtonDown(socketPath, 1) else X11.sendButtonUp(socketPath, 1)
-                        holdLatched = next
-                        controls = false
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text(if (holdLatched) "Release left button" else "Hold left button") }
-                Text("Tap to click, hold to drag, two fingers to scroll, pinch to zoom, three fingers for middle click.",
-                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Input mode", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !directTouch,
+                        onClick = { directTouch = false; prefs.edit().putBoolean("direct_touch", false).apply() },
+                        label = { Text("Trackpad") }
+                    )
+                    FilterChip(
+                        selected = directTouch,
+                        onClick = { directTouch = true; prefs.edit().putBoolean("direct_touch", true).apply() },
+                        label = { Text("Touch") }
+                    )
+                }
+                Text(
+                    if (directTouch) "Tap where you want to click. Touch and hold for a context menu."
+                    else "Slide to move the pointer. Tap with two fingers for a context menu.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Text("Pointer speed  ${"%.2f".format(speed)}×", style = MaterialTheme.typography.titleMedium)
                 Slider(
                     value = speed, onValueChange = { speed = it }, valueRange = 0.6f..2.6f,
@@ -671,10 +774,9 @@ private fun LinxDisplay(
                 HorizontalDivider()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = {
-                        terminalSplit = false
-                        keyboardRequested = !keyboardRequested
                         controls = false
-                    }, modifier = Modifier.weight(1f)) { Text("Keyboard") }
+                        X11.openDesktopSettings(socketPath)
+                    }, modifier = Modifier.weight(1f)) { Text("Desktop settings") }
                     OutlinedButton(onClick = {
                         keyboardRequested = false
                         ime?.hideKeyboard()
