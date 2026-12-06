@@ -1,12 +1,27 @@
 #!/bin/bash
-# linx-x11-terminal — Clean UTF-8 truecolor X11 terminal with Right-Click Paste & Linx Dark/Light palette
+# linx-x11-terminal — Matches Linx App Terminal (colors, UTF-8, truecolor, env, HOME/agy/OAuth) + Right-Click Paste
 set -euo pipefail
 
+HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
+ROOTFS="${LINX_ROOTFS:-${HOME_BASE}/rootfs}"
+BIN_DIR="${LINX_BIN:-${HOME_BASE}/bin}"
+
+export LINX_HOME="${HOME_BASE}"
+export LINX_ROOTFS="${ROOTFS}"
+export LINX_BIN="${BIN_DIR}"
+export HOME="${ROOTFS}/home/linx"
+export TMPDIR="${ROOTFS}/tmp"
+export SHELL="${BIN_DIR}/bash"
+export BROWSER="${BIN_DIR}/linx-open"
+export PATH="${HOME}/.local/bin:/home/linx/.local/bin:/usr/local/bin:/usr/bin:/bin:${BIN_DIR}:/system/bin:/system/xbin"
 export LANG="C.UTF-8"
 export LC_ALL="C.UTF-8"
 export LC_CTYPE="C.UTF-8"
 export TERM="xterm-256color"
 export COLORTERM="truecolor"
+export PS1='\[\e[1;36m\]linx\[\e[0m\]:\[\e[1;32m\]\w\[\e[0m\]\$ '
+mkdir -p "${HOME}" "${TMPDIR}"
+cd "${HOME}"
 
 LIGHT=0
 if [[ "${1:-}" == --light ]]; then
@@ -14,39 +29,39 @@ if [[ "${1:-}" == --light ]]; then
 fi
 
 if (( LIGHT == 1 )); then
-    # Sage-Forest Light palette (matches Linx Desktop Light theme — readable, zero neon glare)
-    BG='#f3f8f5'
-    FG='#172622'
+    # Exact Linx App Terminal Day palette (Theme.kt day + readable ANSI)
+    BG='#eef4ee'
+    FG='#202e2a'
     CR='#146049'
-    SB_BG='#e2ece6'
+    SB_BG='#e2ece3'
     SB_FG='#7a988c'
-    C0='#1d2d28'; C8='#566d66'
-    C1='#b82e43'; C9='#cf3b52'
-    C2='#157a59'; C10='#1e946d'
-    C3='#9c6100'; C11='#b87408'
+    C0='#202e2a'; C8='#4e625b'
+    C1='#a13145'; C9='#c43c54'
+    C2='#21654b'; C10='#2b8260'
+    C3='#815216'; C11='#a66a1d'
     C4='#1a5fb4'; C12='#2c76cf'
     C5='#7c3f9e'; C13='#9552ba'
     C6='#0f7482'; C14='#198c9c'
-    C7='#4a5f58'; C15='#101c19'
+    C7='#4e625b'; C15='#101b25'
 else
-    # Emerald-Slate Dark palette (matches Linx Desktop Dark theme)
+    # Exact Linx App Terminal Night palette (Theme.kt night + Vt100GridTerminal.kt ANSI)
     BG='#101b25'
-    FG='#edf5f0'
+    FG='#f3f7f3'
     CR='#9ae6be'
-    SB_BG='#162431'
-    SB_FG='#466173'
-    C0='#1a2a38'; C8='#627d8f'
-    C1='#f27483'; C9='#ff8f9c'
-    C2='#6ce5b1'; C10='#93f0c8'
-    C3='#f2c66d'; C11='#ffd88a'
-    C4='#6eb6fa'; C12='#94ccff'
-    C5='#c9a0f2'; C13='#dcbcf9'
-    C6='#5fd6d0'; C14='#88e8e3'
-    C7='#c8d8de'; C15='#f6fbf8'
+    SB_BG='#15222d'
+    SB_FG='#354953'
+    C0='#334155'; C8='#64748b'
+    C1='#f43f5e'; C9='#fb7185'
+    C2='#34d399'; C10='#6ee7b7'
+    C3='#fbbf24'; C11='#fde047'
+    C4='#38bdf8'; C12='#7dd3fc'
+    C5='#c084fc'; C13='#d8b4fe'
+    C6='#22d3ee'; C14='#67e8f9'
+    C7='#e2e8f0'; C15='#ffffff'
 fi
 
-# Right-click immediately pastes from X11 CLIPBOARD (Firefox, Telegram, Android sync) with PRIMARY fallback.
-# <Btn3Up>: ignore() prevents xterm's default select-end() from overwriting selection on release!
+# Right-click pastes immediately from X11 CLIPBOARD (Firefox, Telegram, Android sync) with PRIMARY fallback.
+# <Btn3Up>: ignore() prevents xterm's default select-end() from clobbering selection on release!
 TRANSLATIONS='#override \n
   <Btn3Down>: insert-selection(CLIPBOARD, PRIMARY, CUT_BUFFER0) \n
   <Btn3Up>: ignore() \n
@@ -95,4 +110,4 @@ exec xterm \
     -xrm "XTerm*color6: $C6"   -xrm "XTerm*color14: $C14" \
     -xrm "XTerm*color7: $C7"   -xrm "XTerm*color15: $C15" \
     -xrm "XTerm*VT100.Translations: $TRANSLATIONS" \
-    -e /usr/bin/bash -l
+    -e /usr/bin/bash -i -l
