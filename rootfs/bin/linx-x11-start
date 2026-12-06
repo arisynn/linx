@@ -96,8 +96,17 @@ if [[ ! -s "$XAUTHORITY" ]]; then
 fi
 
 Xvfb "$DISPLAY" -screen 0 "${CANVAS}x${CANVAS}x24" -fbdir "$FB_DIR" \
-    -auth "$XAUTHORITY" -nolisten tcp -extension MIT-SHM 9>&- >/tmp/linx_xvfb.log 2>&1 &
+    -auth "$XAUTHORITY" -nolisten tcp -extension MIT-SHM \
+    +extension RANDR +extension Composite +extension DAMAGE +extension XFIXES +extension RENDER \
+    9>&- >/tmp/linx_xvfb.log 2>&1 &
 XVFB_PID=$!
+sleep 0.12
+if ! kill -0 "$XVFB_PID" 2>/dev/null; then
+    Xvfb "$DISPLAY" -screen 0 "${CANVAS}x${CANVAS}x24" -fbdir "$FB_DIR" \
+        -auth "$XAUTHORITY" -nolisten tcp -extension MIT-SHM +extension RANDR \
+        9>&- >/tmp/linx_xvfb.log 2>&1 &
+    XVFB_PID=$!
+fi
 echo "$XVFB_PID" > /tmp/linx_xvfb.pid
 
 for (( attempt=0; attempt<75; attempt++ )); do

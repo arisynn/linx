@@ -217,6 +217,7 @@ class LinxEnvironment(private val appContext: Context) {
             export JavaScriptCoreUseJIT="0"
             export GDK_BACKEND="x11"
             export QT_QPA_PLATFORM="xcb"
+            export XDG_SESSION_TYPE="x11"
             export DISPLAY="${'$'}{DISPLAY:-:0}"
             export XAUTHORITY="${'$'}{XAUTHORITY:-${filesDir.absolutePath}/tmp/linx_x11_authority}"
             export LANG="C.UTF-8"
@@ -595,6 +596,7 @@ class LinxEnvironment(private val appContext: Context) {
             "JavaScriptCoreUseJIT=0",
             "GDK_BACKEND=x11",
             "QT_QPA_PLATFORM=xcb",
+            "XDG_SESSION_TYPE=x11",
             "RISH_APPLICATION_ID=dev.linx.app",
             "DISPLAY=:0",
             "XAUTHORITY=${File(tmpDir, "linx_x11_authority").absolutePath}",

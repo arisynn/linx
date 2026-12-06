@@ -81,6 +81,10 @@ static xcb_atom_t g_atom_net_supported = XCB_NONE;
 static xcb_atom_t g_atom_net_supporting_wm = XCB_NONE;
 static xcb_atom_t g_atom_net_active_window = XCB_NONE;
 static xcb_atom_t g_atom_net_client_list = XCB_NONE;
+static xcb_atom_t g_atom_net_client_list_stacking = XCB_NONE;
+static xcb_atom_t g_atom_net_number_of_desktops = XCB_NONE;
+static xcb_atom_t g_atom_net_current_desktop = XCB_NONE;
+static xcb_atom_t g_atom_net_wm_desktop = XCB_NONE;
 static xcb_atom_t g_atom_net_workarea = XCB_NONE;
 static xcb_atom_t g_atom_net_showing_desktop = XCB_NONE;
 static xcb_atom_t g_atom_net_close_window = XCB_NONE;
@@ -254,6 +258,20 @@ static void sync_ewmh_client_list(void) {
         g_conn, XCB_PROP_MODE_REPLACE, g_screen->root,
         g_atom_net_client_list, XCB_ATOM_WINDOW, 32,
         (uint32_t)g_window_count, list);
+    if (g_atom_net_client_list_stacking != XCB_NONE) {
+        xcb_change_property(
+            g_conn, XCB_PROP_MODE_REPLACE, g_screen->root,
+            g_atom_net_client_list_stacking, XCB_ATOM_WINDOW, 32,
+            (uint32_t)g_window_count, list);
+    }
+    uint32_t desk0 = 0;
+    for (int i = 0; i < g_window_count; ++i) {
+        if (g_atom_net_wm_desktop != XCB_NONE) {
+            xcb_change_property(
+                g_conn, XCB_PROP_MODE_REPLACE, g_windows[i].win,
+                g_atom_net_wm_desktop, XCB_ATOM_CARDINAL, 32, 1, &desk0);
+        }
+    }
     xcb_window_t focused = g_show_home ? XCB_NONE : g_active_win;
     xcb_change_property(
         g_conn, XCB_PROP_MODE_REPLACE, g_screen->root,
@@ -611,12 +629,32 @@ static void handle_input_packet(const struct linx_input_packet* pkt) {
             xcb_test_fake_input(g_conn, XCB_BUTTON_RELEASE, (uint8_t)pkt->a, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
             xcb_flush(g_conn);
             break;
-        case LINX_IN_CLICK:
+        case LINX_IN_CLICK: {
             desktop_dismiss_outside(g_last_ptr_x, g_last_ptr_y);
+            // Inside Linx Terminal (xterm), wrap Right-Click (Btn3) with Shift so xterm ALWAYS pastes
+            // from X11 CLIPBOARD even when TUI apps like agy/vim enable X11 mouse reporting!
+            int term_rclick = 0;
+            if (pkt->a == 3 && !g_show_home && g_active_win != XCB_NONE &&
+                (uint32_t)g_last_ptr_y + LINX_PANEL_HEIGHT < g_vp_h) {
+                managed_win_t* aw = find_window(g_active_win);
+                if (aw && (strstr(aw->title, "Linx Terminal") != NULL || strstr(aw->title, "xterm") != NULL)) {
+                    term_rclick = 1;
+                }
+            }
+            xcb_keycode_t shift_kc = 50;
+            if (term_rclick && g_keysyms) {
+                xcb_keycode_t* tmp = xcb_key_symbols_get_keycode(g_keysyms, 0xffe1);
+                if (tmp) { if (tmp[0]) shift_kc = tmp[0]; free(tmp); }
+                xcb_test_fake_input(g_conn, XCB_KEY_PRESS, shift_kc, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
+            }
             xcb_test_fake_input(g_conn, XCB_BUTTON_PRESS, (uint8_t)pkt->a, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
             xcb_test_fake_input(g_conn, XCB_BUTTON_RELEASE, (uint8_t)pkt->a, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
+            if (term_rclick) {
+                xcb_test_fake_input(g_conn, XCB_KEY_RELEASE, shift_kc, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
+            }
             xcb_flush(g_conn);
             break;
+        }
         case LINX_IN_KEYSYM:
             if ((uint32_t)pkt->a == 0xff1bu && desktop_close_menu()) break;
             inject_keysym((uint32_t)pkt->a, (uint32_t)pkt->b);
@@ -944,6 +982,10 @@ static void init_ewmh(void) {
     g_atom_net_supporting_wm       = intern_atom("_NET_SUPPORTING_WM_CHECK");
     g_atom_net_active_window       = intern_atom("_NET_ACTIVE_WINDOW");
     g_atom_net_client_list         = intern_atom("_NET_CLIENT_LIST");
+    g_atom_net_client_list_stacking = intern_atom("_NET_CLIENT_LIST_STACKING");
+    g_atom_net_number_of_desktops  = intern_atom("_NET_NUMBER_OF_DESKTOPS");
+    g_atom_net_current_desktop     = intern_atom("_NET_CURRENT_DESKTOP");
+    g_atom_net_wm_desktop          = intern_atom("_NET_WM_DESKTOP");
     g_atom_net_workarea            = intern_atom("_NET_WORKAREA");
     g_atom_net_showing_desktop     = intern_atom("_NET_SHOWING_DESKTOP");
     g_atom_net_close_window        = intern_atom("_NET_CLOSE_WINDOW");
@@ -985,6 +1027,10 @@ static void init_ewmh(void) {
         g_atom_net_supporting_wm,
         g_atom_net_active_window,
         g_atom_net_client_list,
+        g_atom_net_client_list_stacking,
+        g_atom_net_number_of_desktops,
+        g_atom_net_current_desktop,
+        g_atom_net_wm_desktop,
         g_atom_net_workarea,
         g_atom_net_showing_desktop,
         g_atom_net_close_window,
@@ -1002,6 +1048,14 @@ static void init_ewmh(void) {
         g_conn, XCB_PROP_MODE_REPLACE, g_screen->root,
         g_atom_net_supported, XCB_ATOM_ATOM, 32,
         (uint32_t)(sizeof(supported) / sizeof(supported[0])), supported);
+    uint32_t num_desks = 1;
+    uint32_t cur_desk = 0;
+    xcb_change_property(
+        g_conn, XCB_PROP_MODE_REPLACE, g_screen->root,
+        g_atom_net_number_of_desktops, XCB_ATOM_CARDINAL, 32, 1, &num_desks);
+    xcb_change_property(
+        g_conn, XCB_PROP_MODE_REPLACE, g_screen->root,
+        g_atom_net_current_desktop, XCB_ATOM_CARDINAL, 32, 1, &cur_desk);
     update_workarea_prop();
 }
 

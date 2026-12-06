@@ -60,16 +60,9 @@ else
     C7='#e2e8f0'; C15='#ffffff'
 fi
 
-# Right-click pastes immediately from X11 CLIPBOARD (Firefox, Telegram, Android sync) with PRIMARY fallback.
-# <Btn3Up>: ignore() prevents xterm's default select-end() from clobbering selection on release!
-TRANSLATIONS='#override \n
-  <Btn3Down>: insert-selection(CLIPBOARD, PRIMARY, CUT_BUFFER0) \n
-  <Btn3Up>: ignore() \n
-  <Btn2Down>: insert-selection(PRIMARY, CLIPBOARD, CUT_BUFFER0) \n
-  Ctrl Shift <Key>V: insert-selection(CLIPBOARD, PRIMARY, CUT_BUFFER0) \n
-  Ctrl Shift <Key>C: copy-selection(CLIPBOARD) \n
-  <Btn4Down>: scroll-back(3, lines) \n
-  <Btn5Down>: scroll-forw(3, lines)'
+# Single-line Xrm translations (NO literal newlines inside -xrm, otherwise Xrm ignores it!).
+# Both plain and Shift+Right-Click paste from X11 CLIPBOARD (with PRIMARY fallback) even inside TUI apps (agy/vim)!
+TRANSLATIONS='#override \n <Btn3Down>: insert-selection(CLIPBOARD, PRIMARY, CUT_BUFFER0) \n <Btn3Up>: ignore() \n Shift <Btn3Down>: insert-selection(CLIPBOARD, PRIMARY, CUT_BUFFER0) \n Shift <Btn3Up>: ignore() \n <Btn2Down>: insert-selection(PRIMARY, CLIPBOARD, CUT_BUFFER0) \n Ctrl Shift <Key>V: insert-selection(CLIPBOARD, PRIMARY, CUT_BUFFER0) \n Ctrl Shift <Key>C: copy-selection(CLIPBOARD) \n <Btn4Down>: scroll-back(3, lines) \n <Btn5Down>: scroll-forw(3, lines)'
 
 exec xterm \
     -T "Linx Terminal" \
@@ -109,5 +102,5 @@ exec xterm \
     -xrm "XTerm*color5: $C5"   -xrm "XTerm*color13: $C13" \
     -xrm "XTerm*color6: $C6"   -xrm "XTerm*color14: $C14" \
     -xrm "XTerm*color7: $C7"   -xrm "XTerm*color15: $C15" \
-    -xrm "XTerm*VT100.Translations: $TRANSLATIONS" \
+    -xrm "XTerm*VT100.translations: $TRANSLATIONS" \
     -e /usr/bin/bash -i -l

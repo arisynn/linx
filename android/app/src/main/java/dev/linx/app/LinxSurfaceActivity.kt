@@ -121,7 +121,8 @@ class LinxSurfaceActivity : ComponentActivity() {
                         })
                         finish()
                     },
-                    onExit = { finish() }
+                    onExit = { finish() },
+                    onSyncClipboard = { syncAndroidClipboardToX11() }
                 )
             }
         }
@@ -280,7 +281,8 @@ private fun LinxDisplay(
     onRestart: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenTab: (Int) -> Unit,
-    onExit: () -> Unit
+    onExit: () -> Unit,
+    onSyncClipboard: () -> Unit
 ) {
     val density = LocalDensity.current
     val config = LocalConfiguration.current
@@ -512,6 +514,9 @@ private fun LinxDisplay(
 
     fun output(events: List<PointerEventOut>) {
         if (events.isEmpty()) return
+        if (events.any { it is PointerEventOut.Click && it.button == MouseButton.RIGHT }) {
+            onSyncClipboard()
+        }
         pointer.dispatch(events, holdLatched)
         if (events.any { it is PointerEventOut.ButtonDown || it is PointerEventOut.Click && it.button != MouseButton.LEFT }) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -614,6 +619,7 @@ private fun LinxDisplay(
 
     fun rightClick() {
         if (holdLatched) toggleHold()
+        onSyncClipboard()
         pointer.move(trackpad.cursorX, trackpad.cursorY)
         X11.sendClick(socketPath, 3)
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)

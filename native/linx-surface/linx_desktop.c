@@ -21,6 +21,7 @@ enum menu_type { LAUNCHER_MENU, WINDOWS_MENU, SETTINGS_MENU, CONTEXT_MENU, TASK_
 enum command_id { PICK_APP, OPEN_TERMINAL, INSTALL_TERMINAL, HOST_FILES, HOST_SETTINGS, SHOW_MENU, SHOW_WINDOWS, SHOW_SETTINGS,
                   DISMISS_MENU, SHOW_HOME, TOGGLE_SPLIT, SWAP_PANES, PICK_WINDOW, TASK_WINDOW,
                   MINIMIZE_WINDOW, CLOSE_WINDOW, SPLIT_WINDOW, PAGE_PREV, PAGE_NEXT,
+                  TASK_PREV, TASK_NEXT,
                   CYCLE_THEME, CYCLE_WALLPAPER, TOGGLE_ALIGNMENT };
 
 struct bitmap_glyph { int advance; uint64_t rows[62]; };
@@ -54,10 +55,12 @@ static xcb_drawable_t target;
 static struct surface surfaces[SURFACE_COUNT];
 static struct hit hits[HIT_LIMIT];
 static struct app apps[APP_LIMIT];
-static int hit_count, app_count, page, view_w, view_h, window_count;
+static int hit_count, app_count, page, task_scroll, view_w, view_h, window_count;
 static int hover_surface = -1, hover_x, hover_y;
 static int clock_minute = -1;
 static bool show_home, show_split, show_fullscreen, dragging_divider;
+static bool panel_dragging, panel_drag_moved;
+static int panel_drag_x;
 static bool android_light, taskbar_left;
 static enum menu_type menu_kind;
 static int menu_anchor_x, menu_anchor_y;
@@ -513,15 +516,26 @@ static void paint_panel(void) {
     if (window_count && right - left >= 45) {
         rect(left+6, 16, 1, 30, theme->border);
         left += 13;
-        int slots = max_int(1, (right-left) / (compact ? 43 : 92));
+        int avail = right - left;
+        int slots = max_int(1, avail / (compact ? 43 : 92));
         bool overflow = slots < window_count;
-        int visible = min_int(window_count, slots - (overflow && slots > 1));
-        int width = max_int(41, min_int(165, (right - left - (overflow ? 43 : 0)) / max_int(1, visible)));
-        if (overflow && (slots == 1 || right - left < 87)) {
-            button(PANEL, left, 9, min_int(right-left, 45), 44, WINDOWS, NULL, SHOW_WINDOWS, 0, false);
+        int visible = overflow ? max_int(1, (avail - 64) / (compact ? 46 : 88)) : window_count;
+        if (visible > window_count) visible = window_count;
+        int max_scroll = max_int(0, window_count - visible);
+        if (task_scroll > max_scroll) task_scroll = max_scroll;
+        if (task_scroll < 0) task_scroll = 0;
+
+        if (overflow && avail < 110) {
+            button(PANEL, left, 9, min_int(avail, 45), 44, WINDOWS, NULL, SHOW_WINDOWS, 0, false);
         } else {
-            for (int i = 0; i < visible; ++i) {
-                const managed_win_t *win = &clients[i];
+            int arrows_w = overflow ? 60 : 0;
+            int width = max_int(41, min_int(165, (avail - arrows_w) / max_int(1, visible)));
+            if (overflow) {
+                button(PANEL, left, 9, 28, 44, PREVIOUS, NULL, TASK_PREV, 0, task_scroll > 0);
+                left += 30;
+            }
+            for (int i = 0; i < visible && (task_scroll + i) < window_count; ++i) {
+                const managed_win_t *win = &clients[task_scroll + i];
                 bool focused = !show_home && win->win == active_client;
                 button(PANEL, left, 9, width - 4, 44, APP, width >= 105 ? win->title : NULL,
                        TASK_WINDOW, win->win, focused);
@@ -529,9 +543,12 @@ static void paint_panel(void) {
                     round_rect(left+(width-4)/2-8, 49, 16, 3, 1, focused ? theme->accent : theme->muted);
                 left += width;
             }
-            if (overflow)
-                button(PANEL, left, 9, 42, 44, WINDOWS, NULL, SHOW_WINDOWS, 0, false);
+            if (overflow) {
+                button(PANEL, left, 9, 28, 44, NEXT, NULL, TASK_NEXT, 0, task_scroll < max_scroll);
+            }
         }
+    } else {
+        task_scroll = 0;
     }
 
     int tray_x = view_w - system_width;
@@ -906,6 +923,8 @@ static void run_hit(const struct hit *hit, desktop_input_t *input) {
             break;
         case PAGE_PREV: if (page > 0) --page; surfaces[MENU].dirty = true; break;
         case PAGE_NEXT: ++page; surfaces[MENU].dirty = true; break;
+        case TASK_PREV: if (task_scroll > 0) --task_scroll; surfaces[PANEL].dirty = true; break;
+        case TASK_NEXT: if (task_scroll + 1 < window_count) ++task_scroll; surfaces[PANEL].dirty = true; break;
         case PICK_APP:
             if (hit->value == APP_LIMIT) {
                 if (restore_browser(input)) break;
@@ -971,6 +990,37 @@ bool desktop_event(xcb_generic_event_t *event, desktop_input_t *input) {
         hover_surface = id;
         hover_x = e->event_x;
         hover_y = e->event_y;
+    }
+    if (id == PANEL) {
+        if (type == XCB_BUTTON_PRESS && (e->detail == 4 || e->detail == 6)) {
+            if (task_scroll > 0) { --task_scroll; surfaces[PANEL].dirty = true; }
+            return true;
+        }
+        if (type == XCB_BUTTON_PRESS && (e->detail == 5 || e->detail == 7)) {
+            if (task_scroll + 1 < window_count) { ++task_scroll; surfaces[PANEL].dirty = true; }
+            return true;
+        }
+        if (type == XCB_BUTTON_PRESS && e->detail == 1) {
+            panel_dragging = true;
+            panel_drag_moved = false;
+            panel_drag_x = e->event_x;
+        } else if (type == XCB_MOTION_NOTIFY && panel_dragging) {
+            int dx = e->event_x - panel_drag_x;
+            if (dx >= 42) {
+                if (task_scroll > 0) { --task_scroll; surfaces[PANEL].dirty = true; }
+                panel_drag_x = e->event_x;
+                panel_drag_moved = true;
+            } else if (dx <= -42) {
+                if (task_scroll + 1 < window_count) { ++task_scroll; surfaces[PANEL].dirty = true; }
+                panel_drag_x = e->event_x;
+                panel_drag_moved = true;
+            }
+        } else if (type == XCB_BUTTON_RELEASE && e->detail == 1) {
+            bool was_drag = panel_drag_moved;
+            panel_dragging = false;
+            panel_drag_moved = false;
+            if (was_drag) return true;
+        }
     }
     if (type == XCB_BUTTON_PRESS && id == MENU &&
         (menu_kind == LAUNCHER_MENU || menu_kind == WINDOWS_MENU) && (e->detail == 4 || e->detail == 5)) {
