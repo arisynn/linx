@@ -19,6 +19,7 @@ object LinxSurfaceBridge {
     private const val IN_RELEASE = 13
     private const val IN_BROWSER = 14
     private const val IN_DESKTOP_SETTINGS = 15
+    private const val IN_SYNC_CLIPBOARD = 16
 
     init {
         System.loadLibrary("linx_engine")
@@ -92,5 +93,9 @@ object LinxSurfaceBridge {
     }
     fun openDesktopSettings(sockPath: String) {
         nativeSendInputPacket(sockPath, IN_DESKTOP_SETTINGS, 0, 0, 0)
+    }
+
+    fun syncClipboard(sockPath: String) {
+        nativeSendInputPacket(sockPath, IN_SYNC_CLIPBOARD, 0, 0, 0)
     }
 }

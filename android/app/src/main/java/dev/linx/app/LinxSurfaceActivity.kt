@@ -83,12 +83,19 @@ class LinxSurfaceActivity : ComponentActivity() {
     private lateinit var socketPath: String
     private var request by mutableStateOf(DisplayRequest())
     private var resumed by mutableStateOf(false)
+    private var lastSyncedAndroidClip: String? = null
+    private var clipboardManager: android.content.ClipboardManager? = null
+    private val clipListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+        if (resumed) syncAndroidClipboardToX11()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enterImmersiveMode()
         env = LinxEnvironment(applicationContext).apply { syncBundledAssets() }
         socketPath = File(env.tmpDir, "linx_input.sock").absolutePath
+        clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        runCatching { clipboardManager?.addPrimaryClipChangedListener(clipListener) }
         LinxSessionManager.ensureStarted(applicationContext, env)
         request = readRequest(intent)
         launchDesktop(command = if (savedInstanceState == null) request.command else "")
@@ -133,6 +140,12 @@ class LinxSurfaceActivity : ComponentActivity() {
         resumed = true
         LinxAudioSession.ensureStarted(applicationContext, env)
         enterImmersiveMode()
+        window.decorView.post { syncAndroidClipboardToX11() }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) syncAndroidClipboardToX11()
     }
 
     override fun onPause() {
@@ -142,8 +155,24 @@ class LinxSurfaceActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { clipboardManager?.removePrimaryClipChangedListener(clipListener) }
         X11.nativeReleaseFb()
         super.onDestroy()
+    }
+
+    private fun syncAndroidClipboardToX11() {
+        runCatching {
+            val clip = clipboardManager?.primaryClip ?: return
+            if (clip.itemCount <= 0) return
+            val text = clip.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            if (text.isEmpty() || text.length > 65536 || text == lastSyncedAndroidClip) return
+            lastSyncedAndroidClip = text
+            val dst = File(env.tmpDir, "linx_clipboard.txt")
+            val tmp = File(env.tmpDir, ".linx_clipboard.tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(dst)) dst.writeText(text)
+            X11.syncClipboard(socketPath)
+        }
     }
 
     private fun readRequest(intent: Intent) = DisplayRequest(

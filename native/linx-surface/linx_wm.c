@@ -35,7 +35,8 @@ enum {
     LINX_IN_MENU        = 12,
     LINX_IN_RELEASE     = 13,
     LINX_IN_BROWSER     = 14,
-    LINX_IN_DESKTOP_SETTINGS = 15
+    LINX_IN_DESKTOP_SETTINGS = 15,
+    LINX_IN_SYNC_CLIPBOARD   = 16
 };
 
 struct linx_input_packet {
@@ -69,6 +70,12 @@ static xcb_atom_t g_atom_wm_protocols = XCB_NONE;
 static xcb_atom_t g_atom_wm_delete = XCB_NONE;
 static xcb_atom_t g_atom_wm_transient = XCB_ATOM_WM_TRANSIENT_FOR;
 static xcb_atom_t g_atom_utf8_string = XCB_NONE;
+static xcb_atom_t g_atom_clipboard = XCB_NONE;
+static xcb_atom_t g_atom_targets = XCB_NONE;
+static xcb_atom_t g_atom_text = XCB_NONE;
+static char g_clip_file[512];
+static char* g_clip_data = NULL;
+static size_t g_clip_len = 0;
 static xcb_atom_t g_atom_net_wm_name = XCB_NONE;
 static xcb_atom_t g_atom_net_supported = XCB_NONE;
 static xcb_atom_t g_atom_net_supporting_wm = XCB_NONE;
@@ -651,6 +658,32 @@ static void handle_input_packet(const struct linx_input_packet* pkt) {
             if (browser != XCB_NONE) focus_and_maximize(browser, 1);
             break;
         }
+        case LINX_IN_SYNC_CLIPBOARD: {
+            FILE* fp = fopen(g_clip_file, "rb");
+            if (!fp) break;
+            if (fseek(fp, 0, SEEK_END) == 0) {
+                long sz = ftell(fp);
+                if (sz > 0 && sz <= 65536 && fseek(fp, 0, SEEK_SET) == 0) {
+                    char* buf = (char*)malloc((size_t)sz + 1);
+                    if (buf) {
+                        size_t rd = fread(buf, 1, (size_t)sz, fp);
+                        buf[rd] = '\0';
+                        free(g_clip_data);
+                        g_clip_data = buf;
+                        g_clip_len = rd;
+                        if (g_wm_check_win != XCB_NONE) {
+                            if (g_atom_clipboard != XCB_NONE) {
+                                xcb_set_selection_owner(g_conn, g_wm_check_win, g_atom_clipboard, XCB_CURRENT_TIME);
+                            }
+                            xcb_set_selection_owner(g_conn, g_wm_check_win, XCB_ATOM_PRIMARY, XCB_CURRENT_TIME);
+                            xcb_flush(g_conn);
+                        }
+                    }
+                }
+            }
+            fclose(fp);
+            break;
+        }
     }
 }
 
@@ -842,6 +875,44 @@ static void handle_xcb_event(xcb_generic_event_t* ev) {
             grab_shortcuts();
             break;
         }
+        case XCB_SELECTION_REQUEST: {
+            xcb_selection_request_event_t* req = (xcb_selection_request_event_t*)ev;
+            xcb_selection_notify_event_t notify;
+            memset(&notify, 0, sizeof(notify));
+            notify.response_type = XCB_SELECTION_NOTIFY;
+            notify.time = req->time;
+            notify.requestor = req->requestor;
+            notify.selection = req->selection;
+            notify.target = req->target;
+            notify.property = XCB_NONE;
+
+            xcb_atom_t prop = (req->property != XCB_NONE) ? req->property : req->target;
+            if (g_clip_data && g_clip_len > 0 &&
+                (req->selection == g_atom_clipboard || req->selection == XCB_ATOM_PRIMARY)) {
+                if (req->target == g_atom_targets) {
+                    xcb_atom_t supported[4] = {
+                        g_atom_targets, g_atom_utf8_string, XCB_ATOM_STRING, g_atom_text
+                    };
+                    xcb_change_property(
+                        g_conn, XCB_PROP_MODE_REPLACE, req->requestor, prop,
+                        XCB_ATOM_ATOM, 32, 4, supported);
+                    notify.property = prop;
+                } else if (req->target == g_atom_utf8_string ||
+                           req->target == XCB_ATOM_STRING ||
+                           req->target == g_atom_text) {
+                    xcb_atom_t out_type = (req->target == XCB_ATOM_STRING)
+                                              ? XCB_ATOM_STRING
+                                              : g_atom_utf8_string;
+                    xcb_change_property(
+                        g_conn, XCB_PROP_MODE_REPLACE, req->requestor, prop,
+                        out_type, 8, (uint32_t)g_clip_len, g_clip_data);
+                    notify.property = prop;
+                }
+            }
+            xcb_send_event(g_conn, 0, req->requestor, XCB_EVENT_MASK_NO_EVENT, (const char*)&notify);
+            xcb_flush(g_conn);
+            break;
+        }
         case XCB_DESTROY_NOTIFY: {
             xcb_destroy_notify_event_t* e = (xcb_destroy_notify_event_t*)ev;
             unregister_window(e->window);
@@ -865,6 +936,9 @@ static void init_ewmh(void) {
     g_atom_net_wm_state_hidden      = intern_atom("_NET_WM_STATE_HIDDEN");
     g_atom_wm_delete               = intern_atom("WM_DELETE_WINDOW");
     g_atom_utf8_string             = intern_atom("UTF8_STRING");
+    g_atom_clipboard               = intern_atom("CLIPBOARD");
+    g_atom_targets                 = intern_atom("TARGETS");
+    g_atom_text                    = intern_atom("TEXT");
     g_atom_net_wm_name             = intern_atom("_NET_WM_NAME");
     g_atom_net_supported           = intern_atom("_NET_SUPPORTED");
     g_atom_net_supporting_wm       = intern_atom("_NET_SUPPORTING_WM_CHECK");
@@ -981,6 +1055,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     snprintf(g_windows_file, sizeof(g_windows_file), "%s/tmp/linx_windows.txt", linx_home);
+    snprintf(g_clip_file, sizeof(g_clip_file), "%s/tmp/linx_clipboard.txt", linx_home);
 
     g_conn = xcb_connect(NULL, NULL);
     if (xcb_connection_has_error(g_conn)) {
@@ -1071,6 +1146,8 @@ int main(int argc, char** argv) {
     }
 
     linx_cursor_close();
+    free(g_clip_data);
+    g_clip_data = NULL;
     if (in_fd >= 0) close(in_fd);
     unlink(sock_path);
     if (g_wm_check_win != XCB_NONE) xcb_destroy_window(g_conn, g_wm_check_win);

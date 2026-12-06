@@ -1,14 +1,98 @@
 #!/bin/bash
+# linx-x11-terminal — Clean UTF-8 truecolor X11 terminal with Right-Click Paste & Linx Dark/Light palette
 set -euo pipefail
 
-bg='#111b2b'
-fg='#e7f2ff'
-cursor='#94f1d0'
+export LANG="C.UTF-8"
+export LC_ALL="C.UTF-8"
+export LC_CTYPE="C.UTF-8"
+export TERM="xterm-256color"
+export COLORTERM="truecolor"
+
+LIGHT=0
 if [[ "${1:-}" == --light ]]; then
-    bg='#edf4f7'
-    fg='#17263b'
-    cursor='#126047'
+    LIGHT=1
 fi
 
-exec xterm -T "Linx Terminal" -fa "DejaVu Sans Mono" -fs 11 -sb -rightbar -sl 5000 -ut -u8 \
-    -bg "$bg" -fg "$fg" -cr "$cursor" -e /usr/bin/bash -l
+if (( LIGHT == 1 )); then
+    # Sage-Forest Light palette (matches Linx Desktop Light theme — readable, zero neon glare)
+    BG='#f3f8f5'
+    FG='#172622'
+    CR='#146049'
+    SB_BG='#e2ece6'
+    SB_FG='#7a988c'
+    C0='#1d2d28'; C8='#566d66'
+    C1='#b82e43'; C9='#cf3b52'
+    C2='#157a59'; C10='#1e946d'
+    C3='#9c6100'; C11='#b87408'
+    C4='#1a5fb4'; C12='#2c76cf'
+    C5='#7c3f9e'; C13='#9552ba'
+    C6='#0f7482'; C14='#198c9c'
+    C7='#4a5f58'; C15='#101c19'
+else
+    # Emerald-Slate Dark palette (matches Linx Desktop Dark theme)
+    BG='#101b25'
+    FG='#edf5f0'
+    CR='#9ae6be'
+    SB_BG='#162431'
+    SB_FG='#466173'
+    C0='#1a2a38'; C8='#627d8f'
+    C1='#f27483'; C9='#ff8f9c'
+    C2='#6ce5b1'; C10='#93f0c8'
+    C3='#f2c66d'; C11='#ffd88a'
+    C4='#6eb6fa'; C12='#94ccff'
+    C5='#c9a0f2'; C13='#dcbcf9'
+    C6='#5fd6d0'; C14='#88e8e3'
+    C7='#c8d8de'; C15='#f6fbf8'
+fi
+
+# Right-click immediately pastes from X11 CLIPBOARD (Firefox, Telegram, Android sync) with PRIMARY fallback.
+# <Btn3Up>: ignore() prevents xterm's default select-end() from overwriting selection on release!
+TRANSLATIONS='#override \n
+  <Btn3Down>: insert-selection(CLIPBOARD, PRIMARY, CUT_BUFFER0) \n
+  <Btn3Up>: ignore() \n
+  <Btn2Down>: insert-selection(PRIMARY, CLIPBOARD, CUT_BUFFER0) \n
+  Ctrl Shift <Key>V: insert-selection(CLIPBOARD, PRIMARY, CUT_BUFFER0) \n
+  Ctrl Shift <Key>C: copy-selection(CLIPBOARD) \n
+  <Btn4Down>: scroll-back(3, lines) \n
+  <Btn5Down>: scroll-forw(3, lines)'
+
+exec xterm \
+    -T "Linx Terminal" \
+    -tn xterm-256color \
+    -u8 \
+    -fa "DejaVu Sans Mono" \
+    -fs 11 \
+    -b 10 \
+    -sb -rightbar -sl 5000 -ut \
+    -bg "$BG" -fg "$FG" -cr "$CR" \
+    -xrm 'XTerm*locale: false' \
+    -xrm 'XTerm*utf8: 2' \
+    -xrm 'XTerm*utf8Fonts: 2' \
+    -xrm 'XTerm*utf8Title: true' \
+    -xrm 'XTerm*renderFont: true' \
+    -xrm 'XTerm*forceBoxChars: true' \
+    -xrm 'XTerm*cjkWidth: false' \
+    -xrm 'XTerm*scaleHeight: 1.08' \
+    -xrm 'XTerm*allowBoldFonts: false' \
+    -xrm 'XTerm*boldMode: false' \
+    -xrm 'XTerm*selectToClipboard: true' \
+    -xrm 'XTerm*keepSelection: true' \
+    -xrm 'XTerm*scrollTtyOutput: false' \
+    -xrm 'XTerm*scrollKey: true' \
+    -xrm 'XTerm*cursorBlink: true' \
+    -xrm 'XTerm*bellIsUrgent: false' \
+    -xrm 'XTerm*visualBell: false' \
+    -xrm "XTerm*Scrollbar.background: $SB_BG" \
+    -xrm "XTerm*Scrollbar.foreground: $SB_FG" \
+    -xrm 'XTerm*Scrollbar.width: 8' \
+    -xrm 'XTerm*Scrollbar.thickness: 8' \
+    -xrm "XTerm*color0: $C0"   -xrm "XTerm*color8: $C8" \
+    -xrm "XTerm*color1: $C1"   -xrm "XTerm*color9: $C9" \
+    -xrm "XTerm*color2: $C2"   -xrm "XTerm*color10: $C10" \
+    -xrm "XTerm*color3: $C3"   -xrm "XTerm*color11: $C11" \
+    -xrm "XTerm*color4: $C4"   -xrm "XTerm*color12: $C12" \
+    -xrm "XTerm*color5: $C5"   -xrm "XTerm*color13: $C13" \
+    -xrm "XTerm*color6: $C6"   -xrm "XTerm*color14: $C14" \
+    -xrm "XTerm*color7: $C7"   -xrm "XTerm*color15: $C15" \
+    -xrm "XTerm*VT100.Translations: $TRANSLATIONS" \
+    -e /usr/bin/bash -l
