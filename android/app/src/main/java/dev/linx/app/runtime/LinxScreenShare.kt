@@ -76,6 +76,7 @@ internal class DesktopShare(address: Inet4Address, directory: File, width: Int, 
     private val framebuffer = File(directory, "fb/Xvfb_screen0").absolutePath
     private val cursor = File(directory, "linx_cursor.bin").absolutePath
     private val closed = AtomicBoolean(false)
+    @Volatile private var acceptThread: Thread? = null
     private val clients = ConcurrentHashMap.newKeySet<Socket>()
     private val workers = ThreadPoolExecutor(0, 4, 15, TimeUnit.SECONDS, SynchronousQueue())
     private val server = ServerSocket().apply {
@@ -91,7 +92,7 @@ internal class DesktopShare(address: Inet4Address, directory: File, width: Int, 
     val url = "http://${address.hostAddress}:${server.localPort}/$token/"
 
     fun start() {
-        thread(name = "Linx screen share") {
+        acceptThread = thread(name = "Linx screen share") {
             try {
                 while (!closed.get()) {
                     val client = server.accept()
@@ -123,6 +124,7 @@ internal class DesktopShare(address: Inet4Address, directory: File, width: Int, 
         runCatching { server.close() }
         for (client in clients) runCatching { client.close() }
         workers.shutdownNow()
+        runCatching { acceptThread?.join(500L) }
     }
 
     private fun serve(client: Socket) {
