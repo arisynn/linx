@@ -1,397 +1,157 @@
 package dev.linx.app.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DesktopWindows
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.linx.app.nativebridge.HardwareProbeReport
 import dev.linx.app.runtime.AppIconType
 import dev.linx.app.runtime.LinxAppEntry
-import dev.linx.app.runtime.RunningLinxApp
 import dev.linx.app.ui.theme.LinxColors
+import dev.linx.app.ui.theme.LocalLinxDark
 
 @Composable
 fun HomeScreen(
     probe: HardwareProbeReport?,
     apps: List<LinxAppEntry>,
-    runningApps: List<RunningLinxApp>,
     resolutionLabel: String,
     rootfsInstalled: Boolean,
+    displayInstalled: Boolean,
     storageGranted: Boolean,
     onLaunchApp: (LinxAppEntry) -> Unit,
-    onSwitchRunningApp: (RunningLinxApp) -> Unit,
-    onCloseRunningApp: (RunningLinxApp) -> Unit,
+    onOpenDesktop: () -> Unit,
     onQuickSetupStorage: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(LinxColors.Bg)
-            .padding(horizontal = 20.dp)
+    val title = MaterialTheme.typography
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(LinxColors.Bg),
+        contentPadding = PaddingValues(start = 20.dp, top = 22.dp, end = 20.dp, bottom = 26.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Spacer(modifier = Modifier.height(18.dp))
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Linx", style = title.headlineLarge)
+                    Text("Linux workspace", color = LinxColors.TextSecondary)
+                }
+                IconButton(onClick = onOpenSettings) { Icon(Icons.Rounded.Settings, "Settings") }
+            }
+        }
+        item {
+            val dark = LocalLinxDark.current
+            val color = if (dark) Color(0xff9ae6be) else Color(0xff19604a)
+            val sky = if (dark) Color(0xff122638) else Color(0xffe1eee2)
+            val land = if (dark) Color(0xff244f4a) else Color(0xffa9cfb8)
+            val foreground = if (dark) Color(0xfff3f7f3) else Color(0xff202e2a)
+            Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge)) {
+                Canvas(Modifier.matchParentSize()) {
+                    drawRect(Brush.verticalGradient(listOf(sky, land)))
+                    val sun = Offset(size.width * 0.82f, size.height * 0.40f)
+                    drawCircle(color.copy(alpha = if (dark) 0.38f else 0.21f), size.height * 0.29f, sun)
+                    drawCircle(color.copy(alpha = 0.24f), size.height * 0.36f, sun,
+                               style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+                    drawPath(Path().apply {
+                        moveTo(0f, size.height * 0.92f)
+                        lineTo(size.width * 0.40f, size.height * 0.79f)
+                        lineTo(size.width * 0.61f, size.height * 0.85f)
+                        lineTo(size.width * 0.86f, size.height * 0.65f)
+                        lineTo(size.width, size.height * 0.74f)
+                        lineTo(size.width, size.height)
+                        lineTo(0f, size.height)
+                        close()
+                    }, sky.copy(alpha = 0.45f))
+                }
+                Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Rounded.DesktopWindows, null, tint = color)
+                    Text("Linux desktop", style = title.headlineMedium, color = foreground)
+                    Text(
+                        if (displayInstalled) "$resolutionLabel · X11"
+                        else if (rootfsInstalled) "Import the X11 bundle to open desktop apps."
+                        else "Import Arch Linux ARM64 and the X11 bundle to get started.",
+                        color = foreground, style = title.bodyMedium,
+                        modifier = Modifier.widthIn(max = 270.dp)
+                    )
+                    Button(onClick = if (displayInstalled) onOpenDesktop else onOpenSettings) {
+                        Text(if (displayInstalled) "Open desktop" else "Set up desktop")
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(19.dp))
+                    }
+                }
+            }
+        }
+        if (!storageGranted) {
+            item {
+                Surface(onClick = onQuickSetupStorage, color = LinxColors.SurfaceElevated, shape = MaterialTheme.shapes.medium) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.FolderOpen, null, tint = LinxColors.Accent)
+                        Spacer(Modifier.width(12.dp))
+                        Text("Enable shared storage", Modifier.weight(1f), style = title.titleMedium)
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, tint = LinxColors.Accent)
+                    }
+                }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth().padding(top = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Apps", Modifier.weight(1f), style = title.titleLarge)
+                if (probe?.kgslAvailable == true && !probe.isSoftwareRenderer) {
+                    Text("Adreno GPU", color = LinxColors.TextSecondary, style = title.labelMedium)
+                }
+            }
+        }
+        items(apps.filter { it.id != "display" }, key = { it.id }) { app ->
+            AppRow(app, onClick = { onLaunchApp(app) })
+        }
+    }
+}
 
-        // Quiet-Confidence Minimal Header
+@Composable
+private fun AppRow(app: LinxAppEntry, onClick: () -> Unit) {
+    val glyph = when (app.iconType) {
+        AppIconType.FIREFOX -> Icons.Rounded.Language
+        AppIconType.TERMINAL -> Icons.Rounded.Terminal
+        AppIconType.TRACKPAD_LAB -> Icons.Rounded.DesktopWindows
+        else -> Icons.Rounded.Apps
+    }
+    val tint = if (app.iconType == AppIconType.FIREFOX) LinxColors.FirefoxOrange else LinxColors.Accent
+    Surface(onClick = onClick, color = LinxColors.Surface, shape = MaterialTheme.shapes.large) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Linx",
-                color = LinxColors.TextPrimary,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.5.sp
-            )
-
-            Surface(
-                onClick = onOpenSettings,
-                shape = RoundedCornerShape(999.dp),
-                color = LinxColors.Surface,
-                border = BorderStroke(0.8.dp, LinxColors.Border)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val ready = probe?.kgslAvailable == true && !probe.isSoftwareRenderer
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (ready) LinxColors.Emerald else LinxColors.Amber)
-                    )
-                    Spacer(modifier = Modifier.width(7.dp))
-                    Text(
-                        text = "${shortGpuLabel(probe)} · $resolutionLabel",
-                        color = LinxColors.TextSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-        }
-
-        // Subtle Setup Card (shown only when base system isn't imported yet)
-        if (!rootfsInstalled) {
-            Spacer(modifier = Modifier.height(16.dp))
-            Card(
-                onClick = onOpenSettings,
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = LinxColors.Surface),
-                border = BorderStroke(0.8.dp, LinxColors.Border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(LinxColors.Cyan.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            tint = LinxColors.Cyan,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Setup Environment",
-                            color = LinxColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Import system bundle in Settings to unlock apps",
-                            color = LinxColors.TextSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-            }
-        } else if (!storageGranted) {
-            Spacer(modifier = Modifier.height(14.dp))
-            Surface(
-                onClick = onQuickSetupStorage,
-                shape = RoundedCornerShape(16.dp),
-                color = LinxColors.Surface,
-                border = BorderStroke(0.8.dp, LinxColors.Border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FolderOpen,
-                        contentDescription = null,
-                        tint = LinxColors.Cyan,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Enable shared storage (~/storage → /sdcard)",
-                        color = LinxColors.TextPrimary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "Grant",
-                        color = LinxColors.Cyan,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-
-        // Active Sessions Strip
-        if (runningApps.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(20.dp))
-            Text(
-                text = "Active",
-                color = LinxColors.TextSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(runningApps, key = { it.id }) { running ->
-                    Surface(
-                        onClick = { onSwitchRunningApp(running) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = LinxColors.Surface,
-                        border = BorderStroke(0.8.dp, LinxColors.Border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(LinxColors.Emerald)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = running.name,
-                                color = LinxColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            IconButton(
-                                onClick = { onCloseRunningApp(running) },
-                                modifier = Modifier.size(26.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Close",
-                                    tint = LinxColors.TextSecondary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(22.dp))
-
-        Text(
-            text = "Apps",
-            color = LinxColors.TextSecondary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Clean Minimalist App Grid
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(bottom = 28.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            items(apps, key = { it.id }) { app ->
-                LinxAppTile(
-                    app = app,
-                    isRunning = runningApps.any { it.id == app.id },
-                    onClick = { onLaunchApp(app) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LinxAppTile(
-    app: LinxAppEntry,
-    isRunning: Boolean,
-    onClick: () -> Unit
-) {
-    val (icon, tint) = appIconAndTint(app.iconType)
-    Card(
-        onClick = onClick,
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = LinxColors.Surface),
-        border = BorderStroke(0.8.dp, if (isRunning) tint.copy(alpha = 0.45f) else LinxColors.Border),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            tint.copy(alpha = 0.09f),
-                            Color.Transparent
-                        )
-                    )
-                )
-                .padding(18.dp)
-        ) {
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(tint.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = app.name,
-                            tint = tint,
-                            modifier = Modifier.size(25.dp)
-                        )
-                    }
-                    if (isRunning) {
-                        Box(
-                            modifier = Modifier
-                                .padding(top = 4.dp)
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(LinxColors.Emerald)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(18.dp))
+            Box(
+                Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(tint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) { Icon(glyph, null, tint = tint) }
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Text(app.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    text = app.name,
-                    color = LinxColors.TextPrimary,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = app.subtitle,
+                    if (app.isInstalled) app.subtitle else "Install in Terminal",
                     color = LinxColors.TextSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    style = MaterialTheme.typography.bodyMedium
                 )
             }
+            Icon(
+                if (app.isInstalled) Icons.AutoMirrored.Rounded.ArrowForward else Icons.Rounded.Download,
+                null, tint = LinxColors.TextSecondary, modifier = Modifier.size(21.dp)
+            )
         }
     }
-}
-
-@Composable
-fun StatusBadge(text: String, color: Color) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = color.copy(alpha = 0.14f),
-        border = BorderStroke(0.8.dp, color.copy(alpha = 0.3f))
-    ) {
-        Text(
-            text = text,
-            color = color,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-        )
-    }
-}
-
-private fun shortGpuLabel(probe: HardwareProbeReport?): String {
-    if (probe == null) return "Initializing"
-    val raw = probe.kgslGpuName
-    return when {
-        raw.contains("Adreno 750", ignoreCase = true) -> "Adreno 750"
-        raw.contains("Adreno", ignoreCase = true) -> raw.substringBefore(" (")
-        probe.vulkanAvailable -> probe.vulkanDeviceName.take(16)
-        else -> "System"
-    }
-}
-
-fun appIconAndTint(type: AppIconType): Pair<ImageVector, Color> = when (type) {
-    AppIconType.FIREFOX -> Icons.Rounded.Language to LinxColors.FirefoxOrange
-    AppIconType.TERMINAL -> Icons.Rounded.Terminal to LinxColors.TerminalGreen
-    AppIconType.TRACKPAD_LAB -> Icons.Rounded.DesktopWindows to LinxColors.Cyan
-    AppIconType.GENERIC -> Icons.Rounded.Apps to LinxColors.Cyan
 }

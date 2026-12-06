@@ -23,6 +23,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -44,9 +46,12 @@ import dev.linx.app.BuildConfig
 import dev.linx.app.nativebridge.HardwareProbeReport
 import dev.linx.app.runtime.PerformanceProfile
 import dev.linx.app.ui.theme.LinxColors
+import dev.linx.app.ui.theme.LinxAppearance
 
 @Composable
 fun DiagnosticsScreen(
+    appearance: LinxAppearance,
+    onAppearanceChange: (LinxAppearance) -> Unit,
     probe: HardwareProbeReport?,
     profile: PerformanceProfile,
     resolvedResolution: String,
@@ -85,12 +90,21 @@ fun DiagnosticsScreen(
             .padding(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        Text(
-            text = "Settings",
-            color = LinxColors.TextPrimary,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Settings", style = MaterialTheme.typography.headlineLarge, color = LinxColors.TextPrimary)
+            Text("Appearance, display and Linux runtime", color = LinxColors.TextSecondary)
+        }
+        SettingsGroup(title = "Appearance") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LinxAppearance.entries.forEach { option ->
+                    FilterChip(
+                        selected = appearance == option,
+                        onClick = { onAppearanceChange(option) },
+                        label = { Text(option.label) }
+                    )
+                }
+            }
+        }
 
         // Display & Widescreen Resolution
         SettingsGroup(title = "Display ($resolvedResolution)") {
@@ -103,8 +117,8 @@ fun DiagnosticsScreen(
                     Surface(
                         onClick = { onSelectProfile(item) },
                         shape = RoundedCornerShape(12.dp),
-                        color = if (selected) LinxColors.Cyan.copy(alpha = 0.16f) else LinxColors.SurfaceElevated,
-                        border = BorderStroke(0.8.dp, if (selected) LinxColors.Cyan else LinxColors.Border),
+                        color = if (selected) LinxColors.Accent.copy(alpha = 0.16f) else LinxColors.SurfaceElevated,
+                        border = BorderStroke(0.8.dp, if (selected) LinxColors.Accent else LinxColors.Border),
                         modifier = Modifier.weight(1f)
                     ) {
                         Column(
@@ -113,7 +127,7 @@ fun DiagnosticsScreen(
                         ) {
                             Text(
                                 text = item.label,
-                                color = if (selected) LinxColors.Cyan else LinxColors.TextPrimary,
+                                color = if (selected) LinxColors.Accent else LinxColors.TextPrimary,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -139,7 +153,7 @@ fun DiagnosticsScreen(
                 Text("Pointer Speed", color = LinxColors.TextPrimary, fontSize = 13.5.sp)
                 Text(
                     text = String.format("%.2fx", trackpadSensitivity),
-                    color = LinxColors.Cyan,
+                    color = LinxColors.Accent,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold
@@ -150,8 +164,8 @@ fun DiagnosticsScreen(
                 onValueChange = onSensitivityChange,
                 valueRange = 0.6f..2.6f,
                 colors = SliderDefaults.colors(
-                    thumbColor = LinxColors.Cyan,
-                    activeTrackColor = LinxColors.Cyan
+                    thumbColor = LinxColors.Accent,
+                    activeTrackColor = LinxColors.Accent
                 )
             )
             Row(
@@ -167,14 +181,14 @@ fun DiagnosticsScreen(
                     checked = naturalScroll,
                     onCheckedChange = onNaturalScrollChange,
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = LinxColors.Bg,
-                        checkedTrackColor = LinxColors.Cyan
+                        checkedThumbColor = LinxColors.OnAccent,
+                        checkedTrackColor = LinxColors.Accent
                     )
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Tap: Click  ·  Hold + Tap: Right Click  ·  2-Finger: Scroll & Zoom",
+                text = "Tap: left click. Hold or double-tap and drag: left button down. Two fingers: right click, scroll or pinch. Three-finger tap: middle click.",
                 color = LinxColors.TextSecondary,
                 fontSize = 11.sp
             )
@@ -191,12 +205,12 @@ fun DiagnosticsScreen(
             OutlinedButton(
                 onClick = onSetupStorage,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.8.dp, if (storageGranted) LinxColors.Border else LinxColors.Cyan),
+                border = BorderStroke(0.8.dp, if (storageGranted) LinxColors.Border else LinxColors.Accent),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = if (storageGranted) "Refresh ~/storage Symlinks" else "Grant Storage Access (/sdcard)",
-                    color = if (storageGranted) LinxColors.TextPrimary else LinxColors.Cyan,
+                    color = if (storageGranted) LinxColors.TextPrimary else LinxColors.Accent,
                     fontSize = 13.sp
                 )
             }
@@ -216,12 +230,12 @@ fun DiagnosticsScreen(
             OutlinedButton(
                 onClick = onSetupMicrophone,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.8.dp, if (micGranted) LinxColors.Border else LinxColors.Cyan),
+                border = BorderStroke(0.8.dp, if (micGranted) LinxColors.Border else LinxColors.Accent),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = if (micGranted) "Test Mic Loopback (linx mic-test)" else "Grant Microphone Access",
-                    color = if (micGranted) LinxColors.TextPrimary else LinxColors.Cyan,
+                    color = if (micGranted) LinxColors.TextPrimary else LinxColors.Accent,
                     fontSize = 13.sp
                 )
             }
@@ -242,7 +256,7 @@ fun DiagnosticsScreen(
                 OutlinedButton(
                     onClick = onConnectShizuku,
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(0.8.dp, LinxColors.Cyan),
+                    border = BorderStroke(0.8.dp, LinxColors.Accent),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
@@ -251,7 +265,7 @@ fun DiagnosticsScreen(
                             shizukuInstalled -> "Authorize Shizuku"
                             else -> "Get Shizuku"
                         },
-                        color = LinxColors.Cyan,
+                        color = LinxColors.Accent,
                         fontSize = 12.5.sp
                     )
                 }
@@ -279,7 +293,7 @@ fun DiagnosticsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = installStatusText,
-                    color = if (isInstallingBundle) LinxColors.Cyan else LinxColors.TextSecondary,
+                    color = if (isInstallingBundle) LinxColors.Accent else LinxColors.TextSecondary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp
                 )
@@ -289,7 +303,7 @@ fun DiagnosticsScreen(
                 Button(
                     onClick = onRunPkgUpgrade,
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Cyan, contentColor = LinxColors.Bg),
+                    colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Accent, contentColor = LinxColors.OnAccent),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Update & Upgrade (pkg upgrade)", fontWeight = FontWeight.SemiBold)
@@ -348,7 +362,6 @@ fun DiagnosticsScreen(
                 audioActive && micGranted
             )
             HorizontalDivider(color = LinxColors.Border.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-            InfoRow("Version", "Linx ${BuildConfig.VERSION_NAME}", true)
 
             Spacer(modifier = Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -372,6 +385,11 @@ fun DiagnosticsScreen(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+        SettingsGroup(title = "About Linx") {
+            Text("Developed by Karisyono", style = MaterialTheme.typography.titleMedium, color = LinxColors.TextPrimary)
+            Text("Linx ${BuildConfig.VERSION_NAME} · ARM64", color = LinxColors.TextSecondary)
+        }
+
     }
 }
 

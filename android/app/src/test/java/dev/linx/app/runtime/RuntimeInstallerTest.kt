@@ -1,6 +1,9 @@
 package dev.linx.app.runtime
 
+import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RuntimeInstallerTest {
@@ -35,5 +38,12 @@ class RuntimeInstallerTest {
             "/proc/self/mounts",
             RuntimeInstaller.relativizeFhsSymlink("etc/mtab", "/proc/self/mounts")
         )
+    }
+
+    @Test
+    fun archiveDestinationUsesCompletePathComponents() {
+        val root = File("/linx/runtime")
+        assertTrue(RuntimeInstaller.containsPath(root, File("/linx/runtime/usr/bin/bash")))
+        assertFalse(RuntimeInstaller.containsPath(root, File("/linx/runtime-backup/usr/bin/bash")))
     }
 }

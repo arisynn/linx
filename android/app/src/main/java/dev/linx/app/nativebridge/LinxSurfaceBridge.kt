@@ -12,6 +12,11 @@ object LinxSurfaceBridge {
     const val IN_CLOSE_WINDOW = 7
     const val IN_SET_VIEWPORT = 8
     const val IN_SET_LAYOUT = 9
+    private const val IN_THEME = 10
+    private const val IN_DESKTOP = 11
+    private const val IN_MENU = 12
+    private const val IN_RELEASE = 13
+    private const val IN_BROWSER = 14
 
     init {
         System.loadLibrary("linx_engine")
@@ -60,5 +65,24 @@ object LinxSurfaceBridge {
 
     fun setLayout(sockPath: String, mode: Int, param: Int = 0) {
         nativeSendInputPacket(sockPath, IN_SET_LAYOUT, mode, param, 0)
+    }
+    fun setTheme(sockPath: String, light: Boolean) {
+        nativeSendInputPacket(sockPath, IN_THEME, if (light) 1 else 0, 0, 0)
+    }
+
+    fun toggleDesktop(sockPath: String) {
+        nativeSendInputPacket(sockPath, IN_DESKTOP, 0, 0, 0)
+    }
+
+    fun toggleMenu(sockPath: String) {
+        nativeSendInputPacket(sockPath, IN_MENU, 0, 0, 0)
+    }
+
+    fun focusBrowser(sockPath: String) {
+        nativeSendInputPacket(sockPath, IN_BROWSER, 0, 0, 0)
+    }
+
+    fun releaseButtons(sockPath: String) {
+        nativeSendInputPacket(sockPath, IN_RELEASE, 0, 0, 0)
     }
 }

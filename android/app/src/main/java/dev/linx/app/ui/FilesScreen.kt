@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
@@ -37,7 +38,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.NoteAdd
+import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
@@ -49,7 +50,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -85,6 +88,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -140,6 +146,9 @@ fun FilesScreen(
     var items by remember { mutableStateOf<List<FileItemModel>>(emptyList()) }
     var statusMessage by remember { mutableStateOf("") }
     var fileClipboard by remember { mutableStateOf<FileClipboardItem?>(null) }
+    var pasting by remember { mutableStateOf(false) }
+    var showCreateMenu by remember { mutableStateOf(false) }
+    var showFolderActions by remember { mutableStateOf(false) }
 
     // Dialog states
     var createMode by remember { mutableStateOf<String?>(null) } // "folder" | "file"
@@ -213,33 +222,22 @@ fun FilesScreen(
 
     fun pasteClipboardItem() {
         val clip = fileClipboard ?: return
+        if (pasting) return
         val destDir = File(currentPath)
+        pasting = true
         scope.launch {
-            val resultMsg = withContext(Dispatchers.IO) {
-                runCatching {
-                    val src = clip.source
-                    if (!src.exists()) return@runCatching "Source no longer exists"
-                    var dst = File(destDir, src.name)
-                    if (dst.canonicalPath == src.canonicalPath) {
-                        val base = src.nameWithoutExtension
-                        val ext = if (src.extension.isNotEmpty() && !src.isDirectory) ".${src.extension}" else ""
-                        dst = File(destDir, "${base}_copy$ext")
-                    }
-                    if (clip.op == FileClipboardOp.MOVE) {
-                        if (!src.renameTo(dst)) {
-                            src.copyRecursively(dst, overwrite = true)
-                            src.deleteRecursively()
-                        }
-                        "Moved ${src.name}"
-                    } else {
-                        src.copyRecursively(dst, overwrite = true)
-                        "Copied ${src.name}"
-                    }
-                }.getOrElse { "Paste failed: ${it.message}" }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { pasteFile(clip, destDir) }
+                }
+                statusMessage = result.getOrElse { "Paste failed: ${it.message}" }
+                if (result.isSuccess && clip.op == FileClipboardOp.MOVE && fileClipboard == clip) {
+                    fileClipboard = null
+                }
+                refreshTick++
+            } finally {
+                pasting = false
             }
-            statusMessage = resultMsg
-            if (clip.op == FileClipboardOp.MOVE) fileClipboard = null
-            refreshTick++
         }
     }
 
@@ -257,20 +255,22 @@ fun FilesScreen(
                         }
                         lower.endsWith(".zip") -> {
                             var count = 0
-                            val destCanon = destDir.canonicalPath
+                            val destCanon = destDir.canonicalFile
                             ZipInputStream(archive.inputStream()).use { zis ->
                                 var entry = zis.nextEntry
                                 while (entry != null) {
-                                    val outFile = File(destDir, entry.name)
-                                    if (outFile.canonicalPath.startsWith(destCanon)) {
-                                        if (entry.isDirectory) {
-                                            outFile.mkdirs()
-                                        } else {
-                                            outFile.parentFile?.mkdirs()
-                                            outFile.outputStream().use { zis.copyTo(it) }
-                                        }
-                                        count++
+                                    val outFile = File(destCanon, entry.name).canonicalFile
+                                    check(RuntimeInstaller.containsPath(destCanon, outFile) && outFile != destCanon) {
+                                        "Archive entry is outside its destination"
                                     }
+                                    check(outFile != archive.canonicalFile) { "The archive would overwrite itself" }
+                                    if (entry.isDirectory) {
+                                        outFile.mkdirs()
+                                    } else {
+                                        outFile.parentFile?.mkdirs()
+                                        outFile.outputStream().use { zis.copyTo(it) }
+                                    }
+                                    count++
                                     zis.closeEntry()
                                     entry = zis.nextEntry
                                 }
@@ -291,72 +291,65 @@ fun FilesScreen(
             .fillMaxSize()
             .background(LinxColors.Bg)
     ) {
-        // Top Header Bar
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 18.dp, end = 10.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Files", color = LinxColors.TextPrimary, style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    text = "Files",
-                    color = LinxColors.TextPrimary,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
+                    if (filteredItems.size == 1) "1 item" else "${filteredItems.size} items",
+                    color = LinxColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = LinxColors.SurfaceElevated,
-                    border = BorderStroke(0.6.dp, LinxColors.Border)
-                ) {
-                    Text(
-                        text = "${filteredItems.size}",
-                        color = LinxColors.Cyan,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            }
+            Box {
+                FilledTonalButton(onClick = { showCreateMenu = true }) {
+                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New")
+                }
+                DropdownMenu(expanded = showCreateMenu, onDismissRequest = { showCreateMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Folder") },
+                        leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, null) },
+                        onClick = {
+                            showCreateMenu = false
+                            createInput = ""
+                            createMode = "folder"
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Text file") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.NoteAdd, null) },
+                        onClick = {
+                            showCreateMenu = false
+                            createInput = ""
+                            createMode = "file"
+                        }
                     )
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { showHidden = !showHidden }, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        imageVector = if (showHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                        contentDescription = "Toggle Hidden Files",
-                        tint = if (showHidden) LinxColors.Cyan else LinxColors.TextSecondary,
-                        modifier = Modifier.size(19.dp)
+            Box {
+                IconButton(onClick = { showFolderActions = true }) {
+                    Icon(Icons.Rounded.MoreVert, "Folder actions", tint = LinxColors.TextSecondary)
+                }
+                DropdownMenu(expanded = showFolderActions, onDismissRequest = { showFolderActions = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (showHidden) "Hide hidden files" else "Show hidden files") },
+                        leadingIcon = { Icon(if (showHidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null) },
+                        onClick = { showHidden = !showHidden; showFolderActions = false }
                     )
-                }
-                IconButton(
-                    onClick = {
-                        createInput = ""
-                        createMode = "folder"
-                    },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(Icons.Rounded.CreateNewFolder, "New Folder", tint = LinxColors.TextPrimary, modifier = Modifier.size(20.dp))
-                }
-                IconButton(
-                    onClick = {
-                        createInput = ""
-                        createMode = "file"
-                    },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(Icons.Rounded.NoteAdd, "New File", tint = LinxColors.TextPrimary, modifier = Modifier.size(19.dp))
-                }
-                IconButton(
-                    onClick = { onOpenInTerminal(currentPath) },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(Icons.Rounded.Terminal, "Open in Terminal", tint = LinxColors.TerminalGreen, modifier = Modifier.size(19.dp))
-                }
-                IconButton(onClick = { refreshTick++ }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.Refresh, "Refresh", tint = LinxColors.TextSecondary, modifier = Modifier.size(19.dp))
+                    DropdownMenuItem(
+                        text = { Text("Open in Terminal") },
+                        leadingIcon = { Icon(Icons.Rounded.Terminal, null) },
+                        onClick = { showFolderActions = false; onOpenInTerminal(currentPath) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Refresh") },
+                        leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
+                        onClick = { refreshTick++; showFolderActions = false }
+                    )
                 }
             }
         }
@@ -378,12 +371,12 @@ fun FilesScreen(
                         statusMessage = ""
                     },
                     shape = RoundedCornerShape(999.dp),
-                    color = if (active) LinxColors.Cyan.copy(alpha = 0.18f) else LinxColors.Surface,
-                    border = BorderStroke(0.8.dp, if (active) LinxColors.Cyan else LinxColors.Border)
+                    color = if (active) LinxColors.Accent.copy(alpha = 0.18f) else LinxColors.Surface,
+                    border = BorderStroke(0.8.dp, if (active) LinxColors.Accent else LinxColors.Border)
                 ) {
                     Text(
                         text = bm.label,
-                        color = if (active) LinxColors.Cyan else LinxColors.TextPrimary,
+                        color = if (active) LinxColors.Accent else LinxColors.TextPrimary,
                         fontSize = 12.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -417,7 +410,7 @@ fun FilesScreen(
                 Icon(
                     imageVector = Icons.Rounded.ArrowUpward,
                     contentDescription = "Up",
-                    tint = LinxColors.Cyan,
+                    tint = LinxColors.Accent,
                     modifier = Modifier.padding(8.dp).size(17.dp)
                 )
             }
@@ -458,7 +451,7 @@ fun FilesScreen(
             textStyle = TextStyle(color = LinxColors.TextPrimary, fontSize = 13.sp),
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = LinxColors.Cyan,
+                focusedBorderColor = LinxColors.Accent,
                 unfocusedBorderColor = LinxColors.Border,
                 focusedContainerColor = LinxColors.Surface,
                 unfocusedContainerColor = LinxColors.Surface
@@ -495,8 +488,8 @@ fun FilesScreen(
             Spacer(modifier = Modifier.height(8.dp))
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = LinxColors.Cyan.copy(alpha = 0.14f),
-                border = BorderStroke(0.8.dp, LinxColors.Cyan.copy(alpha = 0.6f)),
+                color = LinxColors.Accent.copy(alpha = 0.14f),
+                border = BorderStroke(0.8.dp, LinxColors.Accent.copy(alpha = 0.6f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
@@ -508,7 +501,7 @@ fun FilesScreen(
                 ) {
                     Text(
                         text = "${if (clip.op == FileClipboardOp.MOVE) "Move" else "Copy"}: ${clip.source.name}",
-                        color = LinxColors.Cyan,
+                        color = LinxColors.Accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -518,21 +511,22 @@ fun FilesScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Surface(
                         onClick = { pasteClipboardItem() },
+                        enabled = !pasting,
                         shape = RoundedCornerShape(8.dp),
-                        color = LinxColors.Cyan
+                        color = LinxColors.Accent
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.ContentPaste, null, tint = LinxColors.Bg, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Rounded.ContentPaste, null, tint = LinxColors.OnAccent, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Paste", color = LinxColors.Bg, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Text("Paste", color = LinxColors.OnAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                     IconButton(onClick = { fileClipboard = null }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.Close, "Cancel", tint = LinxColors.Cyan, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Close, "Cancel", tint = LinxColors.Accent, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -651,7 +645,7 @@ fun FilesScreen(
                         }
                         createMode = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Cyan, contentColor = LinxColors.Bg)
+                    colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Accent, contentColor = LinxColors.OnAccent)
                 ) {
                     Text("Create", fontWeight = FontWeight.SemiBold)
                 }
@@ -691,7 +685,7 @@ fun FilesScreen(
                         }
                         renameTarget = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Cyan, contentColor = LinxColors.Bg)
+                    colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Accent, contentColor = LinxColors.OnAccent)
                 ) {
                     Text("Rename", fontWeight = FontWeight.SemiBold)
                 }
@@ -722,7 +716,7 @@ fun FilesScreen(
                     onClick = {
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
-                                runCatching { target.file.deleteRecursively() }.getOrDefault(false)
+                                runCatching { deleteTree(target.file.toPath()) }.isSuccess
                             }
                             statusMessage = if (ok) "Deleted ${target.name}" else "Delete failed"
                             refreshTick++
@@ -750,7 +744,7 @@ fun FilesScreen(
             title = {
                 Text(
                     text = file.name,
-                    color = LinxColors.Cyan,
+                    color = LinxColors.Accent,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 14.sp,
                     maxLines = 1,
@@ -768,7 +762,7 @@ fun FilesScreen(
                         lineHeight = 17.sp
                     ),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LinxColors.Cyan,
+                        focusedBorderColor = LinxColors.Accent,
                         unfocusedBorderColor = LinxColors.Border,
                         focusedContainerColor = LinxColors.Bg,
                         unfocusedContainerColor = LinxColors.Bg
@@ -791,7 +785,7 @@ fun FilesScreen(
                         }
                         editingFile = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Cyan, contentColor = LinxColors.Bg)
+                    colors = ButtonDefaults.buttonColors(containerColor = LinxColors.Accent, contentColor = LinxColors.OnAccent)
                 ) {
                     Text("Save", fontWeight = FontWeight.SemiBold)
                 }
@@ -880,7 +874,7 @@ private fun FileRowCard(
                     if (!item.isDir && item.sizeBytes <= 512 * 1024L) {
                         DropdownMenuItem(
                             text = { Text("Edit / View", color = LinxColors.TextPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = LinxColors.Cyan, modifier = Modifier.size(17.dp)) },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = LinxColors.Accent, modifier = Modifier.size(17.dp)) },
                             onClick = { menuExpanded = false; onEdit() }
                         )
                     }
@@ -923,8 +917,9 @@ private fun FileRowCard(
     }
 }
 
+@Composable
 private fun resolveFileIcon(item: FileItemModel): Pair<ImageVector, Color> {
-    if (item.isDir) return Icons.Rounded.Folder to LinxColors.Cyan
+    if (item.isDir) return Icons.Rounded.Folder to LinxColors.Accent
     val lower = item.name.lowercase()
     return when {
         lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp") || lower.endsWith(".gif") ->
@@ -939,6 +934,50 @@ private fun resolveFileIcon(item: FileItemModel): Pair<ImageVector, Color> {
             Icons.Rounded.Code to LinxColors.TerminalGreen
         else ->
             Icons.Rounded.Description to LinxColors.TextSecondary
+    }
+}
+
+private fun pasteFile(clip: FileClipboardItem, destination: File): String {
+    val source = clip.source
+    val original = source.toPath()
+    val noFollow = LinkOption.NOFOLLOW_LINKS
+    check(Files.exists(original, noFollow)) { "Source no longer exists" }
+    val destinationDir = destination.canonicalFile.toPath()
+    if (Files.isDirectory(original, noFollow)) {
+        check(!destinationDir.startsWith(source.canonicalFile.toPath())) {
+            "Choose a location outside ${source.name}"
+        }
+    }
+    val move = clip.op == FileClipboardOp.MOVE
+    if (move && source.parentFile?.canonicalFile == destination.canonicalFile) return "${source.name} is already here"
+    val suffix = if (Files.isDirectory(original, noFollow) || source.extension.isEmpty()) "" else ".${source.extension}"
+    val stem = source.name.removeSuffix(suffix)
+    var target = destinationDir.resolve(source.name)
+    var copyNumber = 1
+    while (Files.exists(target, noFollow)) {
+        target = destinationDir.resolve("$stem (${copyNumber++})$suffix")
+    }
+    if (move && runCatching { Files.move(original, target) }.isSuccess) return "Moved to ${target.fileName}"
+
+    val staging = Files.createTempDirectory(destinationDir, ".linx-copy-")
+    try {
+        val copy = staging.resolve("item")
+        Files.walk(original).use { paths ->
+            paths.forEach { path ->
+                Files.copy(path, copy.resolve(original.relativize(path)), noFollow)
+            }
+        }
+        Files.move(copy, target)
+        if (move) deleteTree(original)
+        return if (move) "Moved to ${target.fileName}" else "Copied to ${target.fileName}"
+    } finally {
+        deleteTree(staging)
+    }
+}
+
+private fun deleteTree(root: Path) {
+    Files.walk(root).use { paths ->
+        paths.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
     }
 }
 

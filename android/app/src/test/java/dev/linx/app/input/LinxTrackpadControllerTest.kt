@@ -93,4 +93,42 @@ class LinxTrackpadControllerTest {
         val upOut = ctrl.onUp(emptyList(), 500L)
         assertTrue(upOut.any { it is PointerEventOut.ButtonUp && it.button == MouseButton.LEFT })
     }
+
+    @Test
+    fun stationaryHoldPressesBeforeReleaseAndSupportsDragging() {
+        val ctrl = LinxTrackpadController()
+        val point = TouchPoint(0, 100f, 100f)
+        ctrl.onDown(listOf(point), 100L)
+        assertTrue(ctrl.onHoldTimeout(519L).isEmpty())
+        val press = ctrl.onHoldTimeout(520L).single() as PointerEventOut.ButtonDown
+        assertEquals(MouseButton.LEFT, press.button)
+        assertTrue(ctrl.onHoldTimeout(630L).isEmpty())
+        assertTrue(ctrl.onMove(listOf(point.copy(x = 175f))).single() is PointerEventOut.Move)
+        val release = ctrl.onUp(emptyList(), 800L).single() as PointerEventOut.ButtonUp
+        assertEquals(MouseButton.LEFT, release.button)
+    }
+
+    @Test
+    fun cancelReleasesHoldWithoutCreatingAnotherClick() {
+        val ctrl = LinxTrackpadController()
+        val points = listOf(TouchPoint(0, 100f, 100f))
+        ctrl.onDown(points, 100L)
+        ctrl.onHoldTimeout(600L)
+        assertTrue(ctrl.onCancel().single() is PointerEventOut.ButtonUp)
+        assertTrue(ctrl.onUp(emptyList(), 610L).isEmpty())
+        assertTrue(ctrl.onDown(points, 620L).isEmpty())
+        ctrl.onCancel()
+        assertTrue(ctrl.onUp(emptyList(), 640L).isEmpty())
+    }
+
+    @Test
+    fun liftingAfterShortScrollDoesNotRightClick() {
+        val ctrl = LinxTrackpadController()
+        val points = listOf(TouchPoint(0, 100f, 100f), TouchPoint(1, 220f, 100f))
+        ctrl.onDown(points, 100L)
+        val moved = points.map { it.copy(y = 130f) }
+        assertTrue(ctrl.onMove(moved).single() is PointerEventOut.Scroll)
+        assertTrue(ctrl.onUp(moved.take(1), 200L).isEmpty())
+        assertTrue(ctrl.onUp(emptyList(), 220L).isEmpty())
+    }
 }

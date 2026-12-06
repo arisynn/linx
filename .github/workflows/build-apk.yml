@@ -47,20 +47,22 @@ jobs:
           sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross zstd xz-utils curl python3
           chmod +x rootfs/bin/* build-scripts/build-core-patch.py
           mkdir -p android/app/src/main/assets dist
-          python3 build-scripts/build-core-patch.py android/app/src/main/assets/linx-core-patch.tar.gz
-          cp android/app/src/main/assets/linx-core-patch.tar.gz dist/linx-core-patch.tar.gz
+          python3 build-scripts/build-core-patch.py android/app/src/main/assets/linx-core-patch.tgz
+          cp android/app/src/main/assets/linx-core-patch.tgz dist/linx-core-patch.tar.gz
           (cd dist && sha256sum linx-core-patch.tar.gz > sha256sums-core-patch.txt)
           ls -lh android/app/src/main/assets/
 
-      - name: Ensure Android CMake 3.22.1 is available
+      - name: Install Android SDK, NDK, and CMake
         shell: bash
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=${SDK_ROOT}" >> "${GITHUB_ENV}"
-          if [ ! -d "${SDK_ROOT}/cmake/3.22.1" ]; then
-            yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "cmake;3.22.1" || true
-          fi
+          set +o pipefail
+          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-35' 'build-tools;34.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
+          set -o pipefail
 
       - name: Set up Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
@@ -99,6 +101,10 @@ jobs:
           DEBUG_APK=$(find android/app/build/outputs/apk/debug -maxdepth 2 -name '*.apk' | head -n 1)
           RELEASE_APK=$(find android/app/build/outputs/apk/release -maxdepth 2 -name '*.apk' | head -n 1)
 
+          for apk in "${DEBUG_APK}" "${RELEASE_APK}"; do
+            unzip -p "${apk}" assets/linx-core-patch.tgz | cmp - dist/linx-core-patch.tar.gz
+          done
+
           cp "${DEBUG_APK}" dist/Linx-debug.apk
           cp "${RELEASE_APK}" dist/Linx-release.apk
 
@@ -109,7 +115,7 @@ jobs:
             ls -lh
           )
 
-      - name: Upload Release APK artifact (11 MB slim download)
+      - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: linx-release-apk
@@ -118,7 +124,7 @@ jobs:
             dist/sha256sums.txt
           if-no-files-found: error
 
-      - name: Upload standalone Core Delta Patch (~55 KB)
+      - name: Upload standalone Core Delta Patch
         uses: actions/upload-artifact@v4
         with:
           name: linx-core-patch

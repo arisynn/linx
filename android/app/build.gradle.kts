@@ -10,14 +10,15 @@ plugins {
 android {
     namespace = "dev.linx.app"
     compileSdk = 35
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "dev.linx.app"
         minSdk = 26
         // targetSdk 28 enables SELinux untrusted_app_27 execve() from private app files (no root / no PRoot)
         targetSdk = 28
-        versionCode = 17
-        versionName = "1.0.0"
+        versionCode = 18
+        versionName = "1.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -61,7 +62,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -98,7 +100,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("tar.gz")
+        noCompress += listOf("tgz")
     }
 
     lint {

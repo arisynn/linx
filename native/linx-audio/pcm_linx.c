@@ -65,13 +65,14 @@ static void linx_disconnect(linx_pcm_t* ctx) {
 
 static int linx_connect(linx_pcm_t* ctx) {
     if (ctx->fd >= 0) return 0;
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    size_t path_len = strlen(ctx->sock_path);
+    if (!path_len || path_len >= sizeof(addr.sun_path)) return -ENAMETOOLONG;
+
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -errno;
 
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, ctx->sock_path, sizeof(addr.sun_path) - 1);
+    memcpy(addr.sun_path, ctx->sock_path, path_len + 1);
 
     if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
         int err = errno;

@@ -4,7 +4,7 @@ android/build/
 android/app/build/
 android/app/.cxx/
 android/local.properties
-android/app/src/main/assets/linx-core-patch.tar.gz
+android/app/src/main/assets/linx-core-patch.tgz
 *.apk
 *.aab
 *.keystore

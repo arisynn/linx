@@ -124,7 +124,7 @@ class LinxEnvironment(private val appContext: Context) {
         ).firstOrNull { it.exists() }
     }
 
-    // Synchronizes APK-bundled core assets (rish_shizuku.dex, linx-core-patch.tar.gz, host bouncers, ~/storage)
+    // Synchronizes APK-bundled core assets (rish_shizuku.dex, linx-core-patch.tgz, host bouncers, ~/storage)
     fun syncBundledAssets() {
         ensureDirectories()
 
@@ -147,18 +147,16 @@ class LinxEnvironment(private val appContext: Context) {
 
         if (!isRootfsInstalled()) return
 
-        // 2. Auto-upgrade core VFS, linx-wm, pkg, rish, storage & Firefox launchers from APK asset (~55 KB)
-        var upgradedCore = false
+        // 2. Auto-upgrade core VFS, linx-wm, pkg, rish, storage & Firefox launchers from the bundled core patch
         runCatching {
             val stampFile = File(filesDir, ".core_patch_version")
             val currentStamp = "${BuildConfig.VERSION_CODE}:${BuildConfig.VERSION_NAME}"
             val prevStamp = if (stampFile.exists()) stampFile.readText().trim() else ""
             if (prevStamp != currentStamp) {
-                appContext.assets.open("linx-core-patch.tar.gz").use { stream ->
+                appContext.assets.open("linx-core-patch.tgz").use { stream ->
                     val res = RuntimeInstaller.extractTarGz(stream, rootfsDir)
                     if (res.success) {
                         stampFile.writeText(currentStamp)
-                        upgradedCore = true
                     }
                 }
             }
@@ -169,11 +167,6 @@ class LinxEnvironment(private val appContext: Context) {
         setupStorageSymlinks()
         ensureAgySystemGuide()
         scheduleAutoPatchGoBinaries()
-
-        if (upgradedCore) {
-            // Stop any stale Xvfb/linx-wm/Firefox daemons from previous version so next launch uses upgraded binaries
-            runLinuxCommandAsync("linx-ctl firefox stop >/dev/null 2>&1 || true; linx-ctl x11 stop >/dev/null 2>&1 || true")
-        }
     }
 
     fun syncHostBouncers() {
@@ -225,6 +218,7 @@ class LinxEnvironment(private val appContext: Context) {
             export GDK_BACKEND="x11"
             export QT_QPA_PLATFORM="xcb"
             export DISPLAY="${'$'}{DISPLAY:-:0}"
+            export XAUTHORITY="${'$'}{XAUTHORITY:-${filesDir.absolutePath}/tmp/linx_x11_authority}"
             export LANG="C.UTF-8"
             export PATH="${'$'}{ROOTFS}/home/linx/.local/bin:/home/linx/.local/bin:/usr/local/bin:/usr/bin:/bin:${'$'}{BIN_DIR}:/system/bin:/system/xbin"
             export GLIBC_TUNABLES="glibc.pthread.rseq=0"
@@ -603,6 +597,7 @@ class LinxEnvironment(private val appContext: Context) {
             "QT_QPA_PLATFORM=xcb",
             "RISH_APPLICATION_ID=dev.linx.app",
             "DISPLAY=:0",
+            "XAUTHORITY=${File(tmpDir, "linx_x11_authority").absolutePath}",
             "PATH=$path",
             "LANG=C.UTF-8",
             "GLIBC_TUNABLES=glibc.pthread.rseq=0",

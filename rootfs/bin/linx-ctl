@@ -150,20 +150,9 @@ case "${cmd}" in
         sub="${1:-restart}"
         shift || true
         case "${sub}" in
-            start|restart)
-                for pidf in /tmp/linx_wm.pid /tmp/linx_xvfb.pid; do
-                    [ -f "${pidf}" ] && kill "$(cat "${pidf}" 2>/dev/null || echo 0)" 2>/dev/null || true
-                    rm -f "${pidf}"
-                done
-                linx-x11-start "${1:-1600}" "${2:-720}"
-                ;;
-            stop)
-                for pidf in /tmp/linx_wm.pid /tmp/linx_xvfb.pid; do
-                    [ -f "${pidf}" ] && kill "$(cat "${pidf}" 2>/dev/null || echo 0)" 2>/dev/null || true
-                    rm -f "${pidf}"
-                done
-                echo "X11 stopped."
-                ;;
+            start) linx-x11-start "${1:-1600}" "${2:-720}" ;;
+            restart) linx-x11-start --restart "${1:-1600}" "${2:-720}" ;;
+            stop) linx-x11-start --stop ;;
         esac
         ;;
     firefox|ff)

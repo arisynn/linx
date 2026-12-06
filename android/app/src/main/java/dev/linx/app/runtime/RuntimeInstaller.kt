@@ -1,6 +1,7 @@
 package dev.linx.app.runtime
 
 import android.system.Os
+import android.system.OsConstants
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -51,6 +52,7 @@ object RuntimeInstaller {
 
         var count = 0
         return try {
+            val canonicalRoot = targetDir.canonicalFile
             GZIPInputStream(BufferedInputStream(hashingStream, 65536)).use { gzis ->
                 val header = ByteArray(512)
                 val copyBuf = ByteArray(65536)
@@ -61,7 +63,9 @@ object RuntimeInstaller {
 
                 while (true) {
                     val readHeader = readFully(gzis, header, 512)
-                    if (readHeader < 512 || isAllZero(header)) break
+                    if (readHeader == 0) break
+                    check(readHeader == 512) { "Incomplete tar header" }
+                    if (isAllZero(header)) break
 
                     val typeFlag = header[156].toInt().toChar()
                     val size = parseOctal(header, 124, 12)
@@ -106,18 +110,21 @@ object RuntimeInstaller {
                     paxPath = null
                     paxLinkPath = null
 
-                    if (entryName.isEmpty() || entryName.contains("..")) {
+                    if (entryName.isEmpty() || entryName == ".") {
                         skipExact(gzis, size)
                         skipPadding(gzis, size)
                         continue
                     }
-
-                    val outFile = File(targetDir, entryName)
-                    val canonicalRoot = targetDir.canonicalPath
-                    if (!outFile.canonicalPath.startsWith(canonicalRoot) && typeFlag != '2') {
-                        skipExact(gzis, size)
-                        skipPadding(gzis, size)
-                        continue
+                    check(entryName.split('/').none { it == ".." }) { "Invalid archive path: $entryName" }
+                    val outFile = File(canonicalRoot, entryName)
+                    val parent = outFile.parentFile?.canonicalFile
+                    check(parent != null && containsPath(canonicalRoot, parent)) {
+                        "Archive path is outside its destination: $entryName"
+                    }
+                    if (typeFlag == '5') {
+                        check(containsPath(canonicalRoot, outFile.canonicalFile)) {
+                            "Archive directory is outside its destination: $entryName"
+                        }
                     }
 
                     when (typeFlag) {
@@ -127,28 +134,29 @@ object RuntimeInstaller {
                         }
                         '2' -> {
                             outFile.parentFile?.mkdirs()
-                            if (outFile.exists() || isSymlink(outFile)) outFile.delete()
+                            if (outFile.exists() || isSymlink(outFile)) check(outFile.delete()) { "Cannot replace $entryName" }
                             val safeTarget = relativizeFhsSymlink(entryName, linkName)
                             Os.symlink(safeTarget, outFile.absolutePath)
                         }
                         '1' -> {
                             outFile.parentFile?.mkdirs()
-                            val linkTarget = File(targetDir, linkName.removePrefix("./").removePrefix("/"))
-                            if (outFile.exists() || isSymlink(outFile)) outFile.delete()
-                            if (linkTarget.exists()) {
+                            val linkTarget = File(canonicalRoot, linkName.removePrefix("./").removePrefix("/")).canonicalFile
+                            check(containsPath(canonicalRoot, linkTarget)) { "Invalid hard link: $linkName" }
+                            if (outFile.exists() || isSymlink(outFile)) check(outFile.delete()) { "Cannot replace $entryName" }
+                            if (linkTarget.isFile) {
                                 runCatching { Os.link(linkTarget.absolutePath, outFile.absolutePath) }
                                     .onFailure { linkTarget.copyTo(outFile, overwrite = true) }
                             }
                         }
                         '0', '\u0000' -> {
                             outFile.parentFile?.mkdirs()
-                            if (outFile.exists() || isSymlink(outFile)) outFile.delete()
+                            if (outFile.exists() || isSymlink(outFile)) check(outFile.delete()) { "Cannot replace $entryName" }
                             FileOutputStream(outFile).use { fos ->
                                 var remaining = size
                                 while (remaining > 0) {
                                     val toRead = minOf(remaining, copyBuf.size.toLong()).toInt()
                                     val n = gzis.read(copyBuf, 0, toRead)
-                                    if (n <= 0) break
+                                    check(n > 0) { "Incomplete archive entry: $entryName" }
                                     fos.write(copyBuf, 0, n)
                                     remaining -= n
                                 }
@@ -207,9 +215,11 @@ object RuntimeInstaller {
     }
 
     private fun isSymlink(file: File): Boolean = runCatching {
-        Os.lstat(file.absolutePath)
-        true
+        OsConstants.S_ISLNK(Os.lstat(file.absolutePath).st_mode)
     }.getOrDefault(false)
+
+    internal fun containsPath(root: File, target: File): Boolean =
+        target.toPath().startsWith(root.toPath())
 
     private fun readFully(input: InputStream, buf: ByteArray, len: Int): Int {
         var total = 0
@@ -226,7 +236,7 @@ object RuntimeInstaller {
         val buf = ByteArray(8192)
         while (rem > 0) {
             val n = input.read(buf, 0, minOf(rem, buf.size.toLong()).toInt())
-            if (n <= 0) break
+            check(n > 0) { "Incomplete tar payload" }
             rem -= n
         }
     }

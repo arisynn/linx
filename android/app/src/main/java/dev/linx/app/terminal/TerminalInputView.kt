@@ -93,6 +93,7 @@ class TerminalInputView(context: Context) : View(context) {
                 return deleteSurroundingText(beforeLength, afterLength)
             }
 
+            @Suppress("DEPRECATION")
             override fun sendKeyEvent(event: KeyEvent): Boolean {
                 return when (event.action) {
                     KeyEvent.ACTION_DOWN -> handleKeyDown(event.keyCode, event)

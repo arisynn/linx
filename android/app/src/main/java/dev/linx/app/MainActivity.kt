@@ -33,7 +33,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,13 +44,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import dev.linx.app.nativebridge.HardwareProbeReport
 import dev.linx.app.nativebridge.LinxAudioBridge
 import dev.linx.app.nativebridge.LinxProbeBridge
-import dev.linx.app.runtime.AppIconType
 import dev.linx.app.runtime.InstallResult
 import dev.linx.app.runtime.LinxAppEntry
 import dev.linx.app.runtime.LinxEnvironment
 import dev.linx.app.runtime.LinxSessionManager
 import dev.linx.app.runtime.PerformanceProfile
-import dev.linx.app.runtime.RunningLinxApp
 import dev.linx.app.runtime.RuntimeInstaller
 import dev.linx.app.ui.DiagnosticsScreen
 import dev.linx.app.ui.FilesScreen
@@ -59,6 +56,7 @@ import dev.linx.app.ui.HomeScreen
 import dev.linx.app.ui.TerminalScreen
 import dev.linx.app.ui.theme.LinxColors
 import dev.linx.app.ui.theme.LinxTheme
+import dev.linx.app.ui.theme.LinxAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -72,7 +70,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_TAB = "open_tab"
-        private const val PREFS_NAME = "linx_prefs"
+        internal const val PREFS_NAME = "linx_prefs"
     }
 
     private lateinit var linxEnv: LinxEnvironment
@@ -92,7 +90,10 @@ class MainActivity : ComponentActivity() {
         LinxSessionManager.ensureStarted(applicationContext, linxEnv)
 
         setContent {
-            LinxTheme {
+            var appearance by remember {
+                mutableStateOf(LinxAppearance.read(prefs.getString(LinxAppearance.preferenceKey, null)))
+            }
+            LinxTheme(appearance) {
                 val scope = rememberCoroutineScope()
                 var selectedTab by selectedTabState
 
@@ -105,13 +106,13 @@ class MainActivity : ComponentActivity() {
                 var sensitivity by remember { mutableFloatStateOf(prefs.getFloat("sensitivity", 1.35f)) }
                 var naturalScroll by remember { mutableStateOf(prefs.getBoolean("natural_scroll", true)) }
                 var apps by remember { mutableStateOf(linxEnv.discoverApps()) }
-                val runningApps = remember { mutableStateListOf<RunningLinxApp>() }
 
                 val terminalSnap by LinxSessionManager.terminalSnap.collectAsState()
                 val shellRunning by LinxSessionManager.shellRunning.collectAsState()
                 val shellLabel by LinxSessionManager.shellLabel.collectAsState()
 
                 var rootfsInstalled by remember { mutableStateOf(linxEnv.isRootfsInstalled()) }
+                var displayInstalled by remember { mutableStateOf(linxEnv.isX11Installed()) }
                 var storageGranted by remember { mutableStateOf(linxEnv.hasAllFilesAccess()) }
                 var micGranted by remember { mutableStateOf(linxEnv.hasMicrophoneAccess()) }
                 var shizukuInstalled by remember { mutableStateOf(linxEnv.isShizukuInstalled()) }
@@ -238,28 +239,14 @@ class MainActivity : ComponentActivity() {
                             audioActive = LinxAudioBridge.nativeIsRunning()
                             micServerActive = LinxAudioBridge.nativeIsMicRunning()
                             rootfsInstalled = linxEnv.isRootfsInstalled()
+                            displayInstalled = linxEnv.isX11Installed()
                             apps = linxEnv.discoverApps()
+                            sensitivity = prefs.getFloat("sensitivity", 1.35f)
+                            naturalScroll = prefs.getBoolean("natural_scroll", true)
                         }
                     }
                     lifecycle.addObserver(observer)
                     onDispose { lifecycle.removeObserver(observer) }
-                }
-
-                LaunchedEffect(shellRunning, shellLabel) {
-                    if (shellRunning) {
-                        if (runningApps.none { it.id == "terminal" }) {
-                            runningApps.add(
-                                RunningLinxApp(
-                                    id = "terminal",
-                                    name = "Terminal",
-                                    statusText = shellLabel,
-                                    iconType = AppIconType.TERMINAL
-                                )
-                            )
-                        }
-                    } else {
-                        runningApps.removeAll { it.id == "terminal" }
-                    }
                 }
 
                 fun refreshProbe() {
@@ -269,6 +256,7 @@ class MainActivity : ComponentActivity() {
                         }
                         probeReport = report
                         rootfsInstalled = linxEnv.isRootfsInstalled()
+                        displayInstalled = linxEnv.isX11Installed()
                         storageGranted = linxEnv.hasAllFilesAccess()
                         micGranted = linxEnv.hasMicrophoneAccess()
                         shizukuInstalled = linxEnv.isShizukuInstalled()
@@ -281,16 +269,6 @@ class MainActivity : ComponentActivity() {
 
                 fun launchSurface(app: LinxAppEntry, extraUrl: String? = null) {
                     val (wideW, wideH) = profile.resolveWidescreen(this@MainActivity)
-                    if (runningApps.none { it.id == app.id }) {
-                        runningApps.add(
-                            RunningLinxApp(
-                                id = app.id,
-                                name = app.name,
-                                statusText = "${wideW}×${wideH}",
-                                iconType = app.iconType
-                            )
-                        )
-                    }
                     val cmd = if (!extraUrl.isNullOrBlank() && app.id == "firefox") {
                         val safeUrl = extraUrl.replace("'", "'\\''")
                         "${app.execCommand} --new-tab '$safeUrl'"
@@ -333,6 +311,7 @@ class MainActivity : ComponentActivity() {
                         }
                         isInstallingBundle = false
                         rootfsInstalled = linxEnv.isRootfsInstalled()
+                        displayInstalled = linxEnv.isX11Installed()
                         apps = linxEnv.discoverApps()
                         installStatusText = if (result.success) {
                             "Installed (${result.entriesExtracted} files)"
@@ -350,8 +329,11 @@ class MainActivity : ComponentActivity() {
                     refreshProbe()
                     val handoffFile = File(linxEnv.tmpDir, "linx_handoff_url.txt")
                     val actionFile = File(linxEnv.tmpDir, "linx_action.txt")
-                    val windowsFile = File(linxEnv.tmpDir, "linx_windows.txt")
                     while (isActive) {
+                        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            delay(180L)
+                            continue
+                        }
                         if (handoffFile.exists()) {
                             val url = runCatching { handoffFile.readText().trim() }.getOrDefault("")
                             handoffFile.delete()
@@ -375,19 +357,6 @@ class MainActivity : ComponentActivity() {
                                 "open_shizuku" -> openShizukuApp()
                             }
                         }
-                        // Sync live Firefox X11 window indicator on Home screen
-                        val hasMappedWindow = windowsFile.exists() && runCatching { windowsFile.length() > 0L }.getOrDefault(false)
-                        if (hasMappedWindow && runningApps.none { it.id == "firefox" } && linxEnv.isFirefoxInstalled()) {
-                            val (wideW, wideH) = profile.resolveWidescreen(this@MainActivity)
-                            runningApps.add(
-                                RunningLinxApp(
-                                    id = "firefox",
-                                    name = "Firefox",
-                                    statusText = "${wideW}×${wideH}",
-                                    iconType = AppIconType.FIREFOX
-                                )
-                            )
-                        }
                         delay(220L)
                     }
                 }
@@ -399,11 +368,11 @@ class MainActivity : ComponentActivity() {
                     bottomBar = {
                         NavigationBar(containerColor = LinxColors.Surface) {
                             val navColors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = LinxColors.Cyan,
-                                selectedTextColor = LinxColors.Cyan,
+                                selectedIconColor = LinxColors.Accent,
+                                selectedTextColor = LinxColors.Accent,
                                 unselectedIconColor = LinxColors.TextSecondary,
                                 unselectedTextColor = LinxColors.TextSecondary,
-                                indicatorColor = LinxColors.Cyan.copy(alpha = 0.12f)
+                                indicatorColor = LinxColors.Accent.copy(alpha = 0.12f)
                             )
                             NavigationBarItem(
                                 selected = selectedTab == 0,
@@ -411,8 +380,8 @@ class MainActivity : ComponentActivity() {
                                     selectedTab = 0
                                     apps = linxEnv.discoverApps()
                                 },
-                                icon = { Icon(Icons.Rounded.Apps, contentDescription = "Apps") },
-                                label = { Text("Apps", fontSize = 11.sp) },
+                                icon = { Icon(Icons.Rounded.Apps, contentDescription = null) },
+                                label = { Text("Workspace", fontSize = 11.sp) },
                                 colors = navColors
                             )
                             NavigationBarItem(
@@ -448,9 +417,9 @@ class MainActivity : ComponentActivity() {
                             0 -> HomeScreen(
                                 probe = probeReport,
                                 apps = apps,
-                                runningApps = runningApps,
                                 resolutionLabel = "${resolvedW}×${resolvedH}",
                                 rootfsInstalled = rootfsInstalled,
+                                displayInstalled = displayInstalled && rootfsInstalled,
                                 storageGranted = storageGranted,
                                 onLaunchApp = { app ->
                                     when {
@@ -463,21 +432,8 @@ class MainActivity : ComponentActivity() {
                                         else -> launchSurface(app)
                                     }
                                 },
-                                onSwitchRunningApp = { running ->
-                                    if (running.id == "terminal") {
-                                        selectedTab = 1
-                                    } else {
-                                        val match = apps.firstOrNull { it.id == running.id }
-                                        if (match != null) launchSurface(match)
-                                    }
-                                },
-                                onCloseRunningApp = { running ->
-                                    if (running.id == "terminal") {
-                                        LinxSessionManager.stopAll(applicationContext)
-                                    } else if (running.id == "firefox") {
-                                        linxEnv.runLinuxCommandAsync("linx-ctl firefox stop 2>/dev/null || true")
-                                    }
-                                    runningApps.removeAll { it.id == running.id }
+                                onOpenDesktop = {
+                                    apps.firstOrNull { it.id == "display" }?.let { launchSurface(it) }
                                 },
                                 onQuickSetupStorage = { requestStorageAccess() },
                                 onOpenSettings = { selectedTab = 3 }
@@ -511,11 +467,19 @@ class MainActivity : ComponentActivity() {
                                 onRequestStorage = { requestStorageAccess() },
                                 onOpenInTerminal = { targetDir ->
                                     selectedTab = 1
-                                    val escaped = targetDir.replace("'", "'\\''")
+                                    val linuxPath = if (targetDir == linxEnv.rootfsDir.absolutePath) "/" else
+                                        targetDir.removePrefix(linxEnv.rootfsDir.absolutePath + "/")
+                                            .let { if (it == targetDir) it else "/$it" }
+                                    val escaped = linuxPath.replace("'", "'\\''")
                                     LinxSessionManager.writeInput("cd '$escaped' && ls -la\r")
                                 }
                             )
                             3 -> DiagnosticsScreen(
+                                appearance = appearance,
+                                onAppearanceChange = {
+                                    appearance = it
+                                    prefs.edit().putString(LinxAppearance.preferenceKey, it.name).apply()
+                                },
                                 probe = probeReport,
                                 profile = profile,
                                 resolvedResolution = "${resolvedW}×${resolvedH}",

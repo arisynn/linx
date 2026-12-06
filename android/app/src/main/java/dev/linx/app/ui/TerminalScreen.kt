@@ -71,6 +71,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -363,10 +364,22 @@ fun TerminalScreen(
         }
     }
 
+    val terminalBackground = LinxColors.Bg
+    val terminalFg = LinxColors.TextPrimary.toArgb()
+    val terminalBg = terminalBackground.toArgb()
+    val cursorColor = LinxColors.Accent.copy(alpha = 0.53f).toArgb()
+    val selectionColor = LinxColors.Accent.copy(alpha = 0.25f).toArgb()
+
+    fun themedTerminalColor(color: Int): Int = when (color) {
+        Vt100GridTerminal.DEFAULT_FG -> terminalFg
+        Vt100GridTerminal.DEFAULT_BG -> terminalBg
+        else -> color
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF000000))
+            .background(terminalBackground)
             .imePadding()
     ) {
     val currentScrollbackSize by rememberUpdatedState(snapshot.scrollback.size)
@@ -376,8 +389,8 @@ fun TerminalScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0B0E14))
-                .padding(horizontal = 10.dp, vertical = 3.dp),
+                .background(LinxColors.Surface)
+                .padding(horizontal = 15.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -391,12 +404,15 @@ fun TerminalScreen(
                         )
                 )
                 Spacer(modifier = Modifier.width(7.dp))
-                Text(
-                    text = "$shellLabel · ${snapshot.cols}×${snapshot.rows}",
-                    color = LinxColors.TextSecondary,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
-                )
+                Column {
+                    Text("Terminal", color = LinxColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "$shellLabel · ${snapshot.cols}×${snapshot.rows}",
+                        color = LinxColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
                 if (keepScreenOn) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
@@ -413,7 +429,7 @@ fun TerminalScreen(
                     onClick = { inputViewRef?.showKeyboard() },
                     modifier = Modifier.size(28.dp)
                 ) {
-                    Icon(Icons.Rounded.Keyboard, "Keyboard", tint = LinxColors.Cyan, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Keyboard, "Keyboard", tint = LinxColors.Accent, modifier = Modifier.size(16.dp))
                 }
                 IconButton(
                     onClick = { performPaste() },
@@ -525,7 +541,7 @@ fun TerminalScreen(
                             val cell = rowCells[x]
                             val effectiveBg = if (cell.inverse) cell.fg else cell.bg
                             if (effectiveBg != Vt100GridTerminal.DEFAULT_BG) {
-                                bgPaint.color = effectiveBg
+                                bgPaint.color = themedTerminalColor(effectiveBg)
                                 native.drawRect(
                                     x * cellWidth,
                                     top,
@@ -543,7 +559,7 @@ fun TerminalScreen(
                                 val hc0 = if (y == s0.first) s0.second.coerceIn(0, colsToDraw - 1) else 0
                                 val hc1 = if (y == s1.first) s1.second.coerceIn(0, colsToDraw - 1) else (colsToDraw - 1)
                                 if (hc0 <= hc1) {
-                                    bgPaint.color = 0x6622D3EE
+                                    bgPaint.color = selectionColor
                                     native.drawRect(
                                         hc0 * cellWidth,
                                         top,
@@ -558,7 +574,7 @@ fun TerminalScreen(
                         // Draw cursor block when viewing live bottom screen
                         if (scrollBack == 0 && snapshot.cursorVisible && y == snapshot.cursorRow) {
                             val cx = snapshot.cursorCol.coerceIn(0, totalCols - 1)
-                            bgPaint.color = 0xAA22D3EE.toInt()
+                            bgPaint.color = cursorColor
                             native.drawRect(
                                 cx * cellWidth,
                                 top,
@@ -592,7 +608,8 @@ fun TerminalScreen(
                                 runBuf.append(c.ch)
                                 x++
                             }
-                            textPaint.color = if (dim) ((fg and 0x00FFFFFF) or (0x99 shl 24)) else fg
+                            val mappedFg = themedTerminalColor(fg)
+                            textPaint.color = if (dim) ((mappedFg and 0x00FFFFFF) or (0x99 shl 24)) else mappedFg
                             textPaint.isFakeBoldText = bold
                             textPaint.textSkewX = if (italic) -0.22f else 0f
                             textPaint.isUnderlineText = underline
@@ -607,7 +624,7 @@ fun TerminalScreen(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = LinxColors.SurfaceElevated.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, LinxColors.Cyan.copy(alpha = 0.6f)),
+                    border = BorderStroke(1.dp, LinxColors.Accent.copy(alpha = 0.6f)),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(12.dp)
@@ -617,9 +634,9 @@ fun TerminalScreen(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.ArrowDownward, null, tint = LinxColors.Cyan, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Rounded.ArrowDownward, null, tint = LinxColors.Accent, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Bottom", color = LinxColors.Cyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Bottom", color = LinxColors.Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -681,7 +698,7 @@ fun TerminalScreen(
                         modifier = Modifier
                             .size(16.dp)
                             .background(
-                                LinxColors.Cyan,
+                                LinxColors.Accent,
                                 RoundedCornerShape(topStart = 2.dp, topEnd = 10.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
                             )
                     )
@@ -718,7 +735,7 @@ fun TerminalScreen(
                         modifier = Modifier
                             .size(16.dp)
                             .background(
-                                LinxColors.Cyan,
+                                LinxColors.Accent,
                                 RoundedCornerShape(topStart = 10.dp, topEnd = 2.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
                             )
                     )
@@ -733,8 +750,8 @@ fun TerminalScreen(
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFF1A1F2B),
-                    border = BorderStroke(1.dp, LinxColors.Cyan.copy(alpha = 0.55f)),
+                    color = LinxColors.SurfaceElevated,
+                    border = BorderStroke(1.dp, LinxColors.Accent.copy(alpha = 0.55f)),
                     shadowElevation = 8.dp,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -770,7 +787,7 @@ fun TerminalScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0A0D13))
+                .background(LinxColors.Surface)
                 .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
@@ -931,7 +948,7 @@ fun TerminalScreen(
                         Switch(
                             checked = keepScreenOn,
                             onCheckedChange = { keepScreenOn = it },
-                            colors = SwitchDefaults.colors(checkedTrackColor = LinxColors.Cyan)
+                            colors = SwitchDefaults.colors(checkedTrackColor = LinxColors.Accent)
                         )
                     }
 
@@ -992,7 +1009,7 @@ fun TerminalScreen(
                             ) {
                                 Text(
                                     text = url,
-                                    color = LinxColors.Cyan,
+                                    color = LinxColors.Accent,
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 11.5.sp,
                                     maxLines = 2,
@@ -1026,19 +1043,19 @@ private fun TermuxExtraKey(
     var swipingUp by remember { mutableStateOf(false) }
 
     val bgColor = when {
-        swipingUp -> LinxColors.Cyan.copy(alpha = 0.28f)
-        modState == ModifierState.LOCKED -> LinxColors.Cyan.copy(alpha = 0.32f)
-        modState == ModifierState.ARMED -> LinxColors.Cyan.copy(alpha = 0.18f)
-        pressed -> Color(0xFF232938)
-        else -> Color(0xFF131720)
+        swipingUp -> LinxColors.Accent.copy(alpha = 0.28f)
+        modState == ModifierState.LOCKED -> LinxColors.Accent.copy(alpha = 0.32f)
+        modState == ModifierState.ARMED -> LinxColors.Accent.copy(alpha = 0.18f)
+        pressed -> LinxColors.SurfaceElevated
+        else -> LinxColors.Bg
     }
     val borderColor = when {
-        modState == ModifierState.LOCKED -> LinxColors.Cyan
-        modState == ModifierState.ARMED || swipingUp -> LinxColors.Cyan.copy(alpha = 0.7f)
-        else -> Color(0xFF212735)
+        modState == ModifierState.LOCKED -> LinxColors.Accent
+        modState == ModifierState.ARMED || swipingUp -> LinxColors.Accent.copy(alpha = 0.7f)
+        else -> LinxColors.Border
     }
     val textColor = when {
-        modState != ModifierState.OFF || swipingUp -> LinxColors.Cyan
+        modState != ModifierState.OFF || swipingUp -> LinxColors.Accent
         else -> LinxColors.TextPrimary
     }
 
@@ -1100,7 +1117,7 @@ private fun TermuxExtraKey(
             if (popupLabel != null) {
                 Text(
                     text = popupLabel,
-                    color = if (swipingUp) LinxColors.Cyan else LinxColors.TextSecondary.copy(alpha = 0.65f),
+                    color = if (swipingUp) LinxColors.Accent else LinxColors.TextSecondary.copy(alpha = 0.65f),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 7.5.sp,
                     fontWeight = FontWeight.Medium,
@@ -1125,7 +1142,7 @@ private fun TermuxExtraKey(
                         .padding(bottom = 2.dp)
                         .width(16.dp)
                         .height(2.dp)
-                        .background(LinxColors.Cyan, RoundedCornerShape(99.dp))
+                        .background(LinxColors.Accent, RoundedCornerShape(99.dp))
                 )
             }
         }

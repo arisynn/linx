@@ -1,75 +1,129 @@
 #!/bin/bash
-# linx-x11-start — Launches embedded Dynamic-Viewport X11 (square virtual canvas for instant Portrait <-> Landscape!)
+# Keep a square Xvfb buffer so viewport changes never need a server restart.
 set -euo pipefail
+
+MODE=start
+case "${1:-}" in
+    --restart|--stop) MODE="${1#--}"; shift ;;
+esac
 
 W="${1:-1600}"
 H="${2:-720}"
-W=$(( (W / 8) * 8 ))
-H=$(( (H / 8) * 8 ))
-[ "$W" -lt 480 ] && W=480
-[ "$H" -lt 480 ] && H=480
-
-# Square virtual backing canvas = max(W, H) x max(W, H) so Portrait (720x1600) <-> Landscape (1600x720)
-# switches instantaneously in < 1ms without restarting Xvfb or Firefox!
-CANVAS="${W}"
-[ "${H}" -gt "${CANVAS}" ] && CANVAS="${H}"
-[ "${CANVAS}" -lt 1200 ] && CANVAS=1200
-[ "${CANVAS}" -gt 2048 ] && CANVAS=2048
+[[ "$W" =~ ^[0-9]{3,4}$ && "$H" =~ ^[0-9]{3,4}$ ]] || {
+    echo "Usage: linx-x11-start [--restart|--stop] [width height]" >&2
+    exit 2
+}
+W=$((10#$W / 8 * 8))
+H=$((10#$H / 8 * 8))
+(( W >= 480 )) || W=480
+(( H >= 480 )) || H=480
+(( W <= 2048 )) || W=2048
+(( H <= 2048 )) || H=2048
+CANVAS=1200
+(( W <= CANVAS )) || CANVAS="$W"
+(( H <= CANVAS )) || CANVAS="$H"
 
 HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
-FB_DIR="${HOME_BASE}/tmp/fb"
-SOCK_PATH="${HOME_BASE}/tmp/linx_input.sock"
-RES_FILE="/tmp/linx_x11_res.txt"
-mkdir -p "${FB_DIR}" "${HOME_BASE}/tmp" /tmp/.X11-unix /var/lib/xkb
-chmod 1777 /tmp/.X11-unix 2>/dev/null || true
+FB_DIR="$HOME_BASE/tmp/fb"
+SOCK_PATH="$HOME_BASE/tmp/linx_input.sock"
+RES_FILE=/tmp/linx_x11_res.txt
+BUILD_FILE=/tmp/linx_x11_build
+export XAUTHORITY="${XAUTHORITY:-$HOME_BASE/tmp/linx_x11_authority}"
 
-# Reuse live Xvfb + linx-wm if backing canvas is already large enough
-if [ -f /tmp/linx_xvfb.pid ] && [ -f /tmp/linx_wm.pid ] && [ -f "${FB_DIR}/Xvfb_screen0" ] && [ -S "${SOCK_PATH}" ]; then
-    XPID="$(cat /tmp/linx_xvfb.pid 2>/dev/null || true)"
-    WPID="$(cat /tmp/linx_wm.pid 2>/dev/null || true)"
-    CUR_CANVAS="$(cat "${RES_FILE}" 2>/dev/null || true)"
-    if [ -n "${XPID}" ] && [ -d "/proc/${XPID}" ] && [ -n "${WPID}" ] && [ -d "/proc/${WPID}" ] && [ "${CUR_CANVAS}" = "${CANVAS}x${CANVAS}" ]; then
-        exit 0
-    fi
+mkdir -p "$FB_DIR" /tmp/.X11-unix /var/lib/xkb
+chmod 1777 /tmp/.X11-unix 2>/dev/null || true
+exec 9>"$HOME_BASE/tmp/linx_x11.lock"
+flock -x 9
+
+active_pid() {
+    local pid command
+    pid=$(cat "$1" 2>/dev/null) || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    command=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null) || return 1
+    [[ "$command" == "$2" || "$command" == "$2"$'\n'* || "$command" == *"/$2"$'\n'* ]] || return 1
+    printf '%s\n' "$pid"
+}
+
+stop_server() {
+    local pid entry
+    for entry in wm:linx-wm xvfb:Xvfb; do
+        pid=$(active_pid "/tmp/linx_${entry%:*}.pid" "${entry#*:}") || continue
+        kill "$pid" 2>/dev/null || true
+    done
+    for (( attempt=0; attempt<50; attempt++ )); do
+        if ! active_pid /tmp/linx_wm.pid linx-wm >/dev/null &&
+           ! active_pid /tmp/linx_xvfb.pid Xvfb >/dev/null; then
+            rm -f /tmp/linx_wm.pid /tmp/linx_xvfb.pid "$RES_FILE" "$BUILD_FILE" \
+                /tmp/.X0-lock /tmp/.X11-unix/X0 "$FB_DIR/Xvfb_screen0" "$SOCK_PATH" \
+                "$HOME_BASE/tmp/linx_windows.txt" "$HOME_BASE/tmp/linx_desktop_action"
+            return 0
+        fi
+        sleep 0.04
+    done
+    echo "[linx-x11-start] Previous display is still stopping." >&2
+    return 1
+}
+
+if [[ "$MODE" == stop ]]; then
+    stop_server
+    exit
 fi
 
-# Stop any stale Xvfb/linx-wm using PID files
-for pidf in /tmp/linx_wm.pid /tmp/linx_xvfb.pid; do
-    if [ -f "${pidf}" ]; then
-        OLD_PID="$(cat "${pidf}" 2>/dev/null || true)"
-        [ -n "${OLD_PID}" ] && kill "${OLD_PID}" 2>/dev/null || true
-        rm -f "${pidf}"
-    fi
-done
-rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 "${FB_DIR}/Xvfb_screen0" "${SOCK_PATH}" "${HOME_BASE}/tmp/linx_windows.txt"
+CORE_BUILD=$(cat "$HOME_BASE/.core_patch_version" 2>/dev/null || true)
+CUR_CANVAS=$(cat "$RES_FILE" 2>/dev/null || true)
+if [[ "$MODE" == start && "$CUR_CANVAS" =~ ^([0-9]+)x[0-9]+$ &&
+      -f "$FB_DIR/Xvfb_screen0" && -S "$SOCK_PATH" && -s "$XAUTHORITY" ]] &&
+   (( BASH_REMATCH[1] >= CANVAS )) &&
+   [[ "$(cat "$BUILD_FILE" 2>/dev/null || true)" == "$CORE_BUILD" ]] &&
+   active_pid /tmp/linx_xvfb.pid Xvfb >/dev/null && active_pid /tmp/linx_wm.pid linx-wm >/dev/null; then
+    exit 0
+fi
+stop_server
 
 unset LD_PRELOAD LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER
+export DISPLAY=:0
+export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json
+export TU_DEBUG=noconform
 
-Xvfb :0 -screen 0 "${CANVAS}x${CANVAS}x24" -fbdir "${FB_DIR}" -ac -nolisten tcp -extension MIT-SHM >/tmp/linx_xvfb.log 2>&1 &
+umask 077
+if [[ ! -s "$XAUTHORITY" ]]; then
+    # X11 Authorization files are binary. A local cookie protects the abstract
+    # X11 socket as well as the one in Linx's private filesystem.
+    touch "$XAUTHORITY"
+    cookie=$(mcookie)
+    xauth -q -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$cookie"
+fi
+
+Xvfb "$DISPLAY" -screen 0 "${CANVAS}x${CANVAS}x24" -fbdir "$FB_DIR" \
+    -auth "$XAUTHORITY" -nolisten tcp -extension MIT-SHM 9>&- >/tmp/linx_xvfb.log 2>&1 &
 XVFB_PID=$!
-echo "${XVFB_PID}" > /tmp/linx_xvfb.pid
-echo "${CANVAS}x${CANVAS}" > "${RES_FILE}"
+echo "$XVFB_PID" > /tmp/linx_xvfb.pid
 
-for _ in $(seq 1 50); do
-    if [ -f "${FB_DIR}/Xvfb_screen0" ] && [ -S /tmp/.X11-unix/X0 ]; then
-        break
-    fi
+for (( attempt=0; attempt<75; attempt++ )); do
+    [[ -f "$FB_DIR/Xvfb_screen0" && -S /tmp/.X11-unix/X0 ]] && break
+    kill -0 "$XVFB_PID" 2>/dev/null || break
     sleep 0.04
 done
+if [[ ! -f "$FB_DIR/Xvfb_screen0" || ! -S /tmp/.X11-unix/X0 ]]; then
+    echo "[linx-x11-start] Xvfb failed. See /tmp/linx_xvfb.log." >&2
+    stop_server
+    exit 1
+fi
 
-export DISPLAY=":0"
-export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
-export TU_DEBUG="noconform"
-
-linx-wm "${W}" "${H}" >/tmp/linx_wm.log 2>&1 &
+linx-wm "$W" "$H" 9>&- >/tmp/linx_wm.log 2>&1 &
 WM_PID=$!
-echo "${WM_PID}" > /tmp/linx_wm.pid
-
-for _ in $(seq 1 30); do
-    if [ -S "${SOCK_PATH}" ]; then
-        break
-    fi
-    sleep 0.03
+echo "$WM_PID" > /tmp/linx_wm.pid
+for (( attempt=0; attempt<60; attempt++ )); do
+    [[ -S "$SOCK_PATH" ]] && break
+    kill -0 "$WM_PID" 2>/dev/null || break
+    sleep 0.04
 done
+if [[ ! -S "$SOCK_PATH" ]]; then
+    echo "[linx-x11-start] Window manager failed. See /tmp/linx_wm.log." >&2
+    stop_server
+    exit 1
+fi
 
-echo "[linx-x11-start] DISPLAY=:0 canvas=${CANVAS}x${CANVAS} vp=${W}x${H} Xvfb=${XVFB_PID} linx-wm=${WM_PID}"
+echo "${CANVAS}x${CANVAS}" > "$RES_FILE"
+printf '%s\n' "$CORE_BUILD" > "$BUILD_FILE"
+echo "[linx-x11-start] DISPLAY=:0 canvas=${CANVAS}x${CANVAS} viewport=${W}x${H}"

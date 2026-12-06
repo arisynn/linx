@@ -5,6 +5,7 @@ set -euo pipefail
 HOME_BASE="${LINX_HOME:-/data/user/0/dev.linx.app/files}"
 ROOTFS="${LINX_ROOTFS:-${HOME_BASE}/rootfs}"
 export DISPLAY="${DISPLAY:-:0}"
+export XAUTHORITY="${XAUTHORITY:-${HOME_BASE}/tmp/linx_x11_authority}"
 export HOME="${ROOTFS}/home/linx"
 export TMPDIR="${ROOTFS}/tmp"
 export XDG_CONFIG_HOME="${HOME}/.config"
@@ -52,8 +53,9 @@ if [ -z "${FIREFOX_BIN}" ]; then
 fi
 
 # Ensure X11 + linx-wm are running if invoked directly from Terminal
-if [ ! -f "${HOME_BASE}/tmp/fb/Xvfb_screen0" ] || [ ! -S /tmp/.X11-unix/X0 ]; then
-    linx-x11-start 1600 720 >/dev/null 2>&1 || true
+if [ ! -f "${HOME_BASE}/tmp/fb/Xvfb_screen0" ] || [ ! -S /tmp/.X11-unix/X0 ] ||
+   [ ! -S "${HOME_BASE}/tmp/linx_input.sock" ] || [ ! -s "${XAUTHORITY}" ]; then
+    linx-x11-start 1600 720 >/dev/null
 fi
 
 # Single-instance guard: avoid spawning duplicate Firefox processes on rotation / re-entry

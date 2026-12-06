@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Builds the slim Linx Core Delta Patch (~60 KB):
+Builds the Linx Core Delta Patch:
   - usr/lib/liblinx_vfs.so (Zero-PRoot VFS, SELinux memfd, unified real HOME/TMPDIR)
   - usr/lib/libandroid-shmem.so
   - usr/lib/alsa-lib/libasound_module_pcm_linx.so (ALSA ioplug -> Android AAudio stereo bridge!)
   - etc/asound.conf (routes ALSA default -> plug -> linx 48kHz S16_LE stereo)
-  - usr/bin/linx-wm (Dynamic-Viewport EWMH X11 Window Manager & XTest Input Daemon)
+  - usr/bin/linx-wm (Native desktop, dynamic viewport, tiling window manager and XTest input)
   - usr/bin/{pkg,linx-pkg,linx-ctl,linx,linx-firefox,linx-x11-start,linx-setup-storage,termux-setup-storage,rish,linx-open,xdg-open,linx-diag}
 """
 
@@ -20,9 +20,11 @@ import urllib.request
 from pathlib import Path
 
 MIRRORS = [
+    "https://mirrors.dotsrc.org/archlinuxarm/aarch64",
+    "https://de3.mirror.archlinuxarm.org/aarch64",
+    "https://mirror.archlinuxarm.org/aarch64",
     "http://mirror.archlinuxarm.org/aarch64",
     "http://fl.us.mirror.archlinuxarm.org/aarch64",
-    "http://de.mirror.archlinuxarm.org/aarch64",
 ]
 
 SYSROOT_DEV_PKGS = ["xorgproto", "libxau", "libxdmcp", "libxcb", "xcb-util-keysyms", "alsa-lib"]
@@ -92,32 +94,29 @@ def main() -> int:
     out_tar = Path(sys.argv[1]).resolve()
     out_tar.parent.mkdir(parents=True, exist_ok=True)
 
-    # Run host path-translation unit tests first
-    subprocess.run(
-        [
-            "gcc",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-I",
-            str(repo_root / "native/linx-vfs"),
-            str(repo_root / "native/linx-vfs/linx_path.c"),
-            str(repo_root / "native/linx-vfs/tests/test_vfs.c"),
-            "-o",
-            "/tmp/test_linx_vfs",
-        ],
-        check=True,
-    )
-    subprocess.run(["/tmp/test_linx_vfs"], check=True)
-
     with tempfile.TemporaryDirectory(prefix="linx_core_") as tmp:
         work = Path(tmp)
+        test_binary = work / "test_linx_vfs"
+        subprocess.run(
+            [
+                "gcc", "-Wall", "-Wextra", "-Werror",
+                "-I", str(repo_root / "native/linx-vfs"),
+                str(repo_root / "native/linx-vfs/linx_path.c"),
+                str(repo_root / "native/linx-vfs/tests/test_vfs.c"),
+                "-o", str(test_binary),
+            ],
+            check=True,
+        )
+        subprocess.run([str(test_binary)], check=True)
         dev_sys = work / "dev-sysroot"
         cache = work / "cache"
         patch_root = work / "patch"
         (patch_root / "usr/lib/alsa-lib").mkdir(parents=True)
         (patch_root / "usr/bin").mkdir(parents=True)
         (patch_root / "etc").mkdir(parents=True)
+        licenses = patch_root / "usr/share/licenses/linx"
+        licenses.mkdir(parents=True)
+        shutil.copyfile(repo_root / "native/linx-surface/OPEN-SANS-LICENSE", licenses / "OPEN-SANS-LICENSE")
         dev_sys.mkdir()
         cache.mkdir()
 
@@ -131,6 +130,8 @@ def main() -> int:
                 "-Wall",
                 "-Wextra",
                 "-Wno-unused-parameter",
+                # Interposed libc calls retain guards for nonconforming callers.
+                "-Wno-nonnull-compare",
                 "-Wl,-z,max-page-size=16384",
                 "-I",
                 str(repo_root / "native/linx-vfs"),
@@ -174,6 +175,8 @@ def main() -> int:
                 f"-L{dev_sys}/usr/lib",
                 f"-Wl,-rpath-link,{dev_sys}/usr/lib",
                 str(repo_root / "native/linx-surface/linx_wm.c"),
+                str(repo_root / "native/linx-surface/linx_desktop.c"),
+                "-Wl,--allow-shlib-undefined",
                 "-lxcb",
                 "-lxcb-xtest",
                 "-lxcb-keysyms",
@@ -285,7 +288,11 @@ def main() -> int:
             lnk.symlink_to("linx-open")
 
         subprocess.run(
-            ["tar", "--format=ustar", "-czf", str(out_tar), "-C", str(patch_root), "."],
+            [
+                "tar", "--format=ustar", "--sort=name", "--mtime=@0",
+                "--owner=0", "--group=0", "--numeric-owner",
+                "-czf", str(out_tar), "-C", str(patch_root), ".",
+            ],
             check=True,
         )
 
