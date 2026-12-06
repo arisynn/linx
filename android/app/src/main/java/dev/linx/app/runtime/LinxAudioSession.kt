@@ -27,6 +27,7 @@ object LinxAudioSession {
         env.tmpDir.mkdirs()
         val allowed = env.hasMicrophoneAccess()
         val speaker = LinxAudioBridge.nativeStartAudioServer(File(env.tmpDir, "linx_audio.sock").absolutePath)
+        LinxAudioBridge.nativeStartLoopbackServer(File(env.tmpDir, "linx_loopback.sock").absolutePath)
         val mic = if (enableMic && allowed) {
             LinxAudioBridge.nativeStartMicServer(File(env.tmpDir, "linx_mic.sock").absolutePath)
         } else {
@@ -39,6 +40,7 @@ object LinxAudioSession {
     @Synchronized
     fun stop() {
         LinxAudioBridge.nativeStopMicServer()
+        LinxAudioBridge.nativeStopLoopbackServer()
         LinxAudioBridge.nativeStopAudioServer()
         _state.value = _state.value.copy(speakerReady = false, microphoneReady = false)
     }

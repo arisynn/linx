@@ -16,6 +16,13 @@ object LinxAudioBridge {
 
     @JvmStatic
     external fun nativeStopMicServer()
+
+    @JvmStatic
+    external fun nativeStartLoopbackServer(sockPath: String): Boolean
+
+    @JvmStatic
+    external fun nativeStopLoopbackServer()
+
     @JvmStatic
     external fun nativeIsMicrophoneRecording(): Boolean
 }

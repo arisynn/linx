@@ -13,8 +13,12 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
+#include <cstdio>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -84,10 +88,156 @@ AAudioStream* openStream(aaudio_direction_t direction, int32_t channels,
     return stream;
 }
 
+class LoopbackMixer {
+public:
+    static constexpr size_t kRingFrames = 8192;          // ~170 ms at 48 kHz
+    static constexpr uint64_t kMaxLeadFrames = 4800;     // 100 ms drift clamp
+    static constexpr uint64_t kTargetLeadFrames = 1920;  // 40 ms jitter cushion
+
+    struct Producer {
+        uint64_t id = 0;
+        uint64_t writeCursor = 0;
+        std::array<int16_t, kRingFrames * 2> ring{};
+    };
+
+    uint64_t registerProducer() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const uint64_t id = ++nextId_;
+        producers_.emplace(id, Producer{id, 0, {}});
+        return id;
+    }
+
+    void unregisterProducer(uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        producers_.erase(id);
+    }
+
+    void push(uint64_t id, const int16_t* stereoSamples, uint32_t frames) {
+        if (frames == 0 || activeConsumers_.load(std::memory_order_relaxed) == 0) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = producers_.find(id);
+        if (it == producers_.end()) return;
+        auto& p = it->second;
+        for (uint32_t i = 0; i < frames; ++i) {
+            const size_t slot = static_cast<size_t>(p.writeCursor % kRingFrames) * 2;
+            p.ring[slot] = stereoSamples[i * 2];
+            p.ring[slot + 1] = stereoSamples[i * 2 + 1];
+            ++p.writeCursor;
+        }
+    }
+
+    void addConsumer() {
+        activeConsumers_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void removeConsumer() {
+        activeConsumers_.fetch_sub(1, std::memory_order_relaxed);
+    }
+
+    void read(std::map<uint64_t, uint64_t>& cursors, int16_t* stereoOut, unsigned int frames) {
+        std::array<int32_t, LINX_MIC_MAX_FRAMES * 2> acc{};
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto it = cursors.begin(); it != cursors.end();) {
+                if (producers_.find(it->first) == producers_.end()) {
+                    it = cursors.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (const auto& [id, p] : producers_) {
+                auto cit = cursors.find(id);
+                if (cit == cursors.end()) {
+                    const uint64_t startCursor =
+                        (p.writeCursor > kTargetLeadFrames) ? (p.writeCursor - kTargetLeadFrames) : 0;
+                    cit = cursors.emplace(id, startCursor).first;
+                }
+                uint64_t& rcur = cit->second;
+                uint64_t avail = (p.writeCursor > rcur) ? (p.writeCursor - rcur) : 0;
+                if (avail > kMaxLeadFrames) {
+                    rcur = p.writeCursor - kTargetLeadFrames;
+                    avail = kTargetLeadFrames;
+                }
+                const uint32_t take = static_cast<uint32_t>(std::min<uint64_t>(avail, frames));
+                for (uint32_t i = 0; i < take; ++i) {
+                    const size_t slot = static_cast<size_t>(rcur % kRingFrames) * 2;
+                    acc[i * 2] += p.ring[slot];
+                    acc[i * 2 + 1] += p.ring[slot + 1];
+                    ++rcur;
+                }
+            }
+        }
+        for (unsigned int i = 0; i < frames * 2; ++i) {
+            int32_t v = acc[i];
+            if (v > 32767) v = 32767;
+            else if (v < -32768) v = -32768;
+            stereoOut[i] = static_cast<int16_t>(v);
+        }
+    }
+
+private:
+    std::mutex mutex_;
+    std::map<uint64_t, Producer> producers_;
+    uint64_t nextId_ = 0;
+    std::atomic<unsigned int> activeConsumers_{0};
+};
+
+LoopbackMixer& loopbackMixer() {
+    static auto* mixer = new LoopbackMixer();
+    return *mixer;
+}
+
+bool containsCaseInsensitive(const char* haystack, size_t len, const char* needle) {
+    const size_t nlen = strlen(needle);
+    if (nlen == 0 || len < nlen) return false;
+    for (size_t i = 0; i + nlen <= len; ++i) {
+        size_t j = 0;
+        while (j < nlen &&
+               std::tolower(static_cast<unsigned char>(haystack[i + j])) ==
+                   std::tolower(static_cast<unsigned char>(needle[j]))) {
+            ++j;
+        }
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
+bool procFileMatches(pid_t pid, const char* suffix, const char* needle) {
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/%s", static_cast<int>(pid), suffix);
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    char buf[256];
+    const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    for (size_t i = 0; i < n; ++i) {
+        if (buf[i] == '\0') buf[i] = ' ';
+    }
+    return containsCaseInsensitive(buf, n, needle);
+}
+
+// Exclude Telegram Desktop's own voice-chat playback from the loopback monitor
+// so remote participants do not hear their own voices echoed back.
+bool isTelegramPeer(int fd) {
+    ucred cred{};
+    socklen_t len = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0 || cred.pid <= 0) {
+        return false;
+    }
+    return procFileMatches(cred.pid, "cmdline", "telegram") ||
+           procFileMatches(cred.pid, "comm", "telegram");
+}
+
 void playClientStream(int fd) {
     AAudioStream* stream = openStream(AAUDIO_DIRECTION_OUTPUT, 2, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 0);
     if (!stream) stream = openStream(AAUDIO_DIRECTION_OUTPUT, 2, AAUDIO_PERFORMANCE_MODE_NONE, 0);
     if (!stream) return;
+
+    const bool feedLoopback = !isTelegramPeer(fd);
+    const uint64_t producerId = feedLoopback ? loopbackMixer().registerProducer() : 0;
 
     constexpr size_t kFrameBytes = 2 * sizeof(int16_t);
     std::array<int16_t, 2048 + 2> samples;
@@ -101,6 +251,9 @@ void playClientStream(int fd) {
 
         size_t total = carry + static_cast<size_t>(n);
         int32_t frames = static_cast<int32_t>(total / kFrameBytes);
+        if (feedLoopback && frames > 0) {
+            loopbackMixer().push(producerId, samples.data(), static_cast<uint32_t>(frames));
+        }
         int32_t written = 0;
         while (written < frames) {
             aaudio_result_t result = AAudioStream_write(
@@ -115,6 +268,7 @@ void playClientStream(int fd) {
         carry = total % kFrameBytes;
         if (carry) memmove(bytes, bytes + total - carry, carry);
     }
+    if (feedLoopback) loopbackMixer().unregisterProducer(producerId);
     AAudioStream_requestStop(stream);
     aaudio_stream_state_t state = AAUDIO_STREAM_STATE_UNKNOWN;
     AAudioStream_waitForStateChange(stream, AAUDIO_STREAM_STATE_STOPPING, &state, kAudioTimeoutNs);
@@ -161,6 +315,39 @@ private:
 void captureClientStream(int fd) {
     MicrophoneCapture capture;
     linx::serveMicrophone(fd, capture, 750);
+}
+
+void captureLoopbackStream(int fd) {
+    const timeval timeout{0, 500000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    std::array<int16_t, LINX_MIC_MAX_FRAMES * 2> samples;
+    std::map<uint64_t, uint64_t> cursors;
+    loopbackMixer().addConsumer();
+
+    for (;;) {
+        pollfd client{fd, POLLIN, 0};
+        int ready;
+        do {
+            ready = poll(&client, 1, -1);
+        } while (ready < 0 && errno == EINTR);
+        if (ready <= 0 || !(client.revents & POLLIN)) break;
+
+        uint8_t request[2];
+        ssize_t bytes;
+        do {
+            bytes = recv(fd, request, sizeof(request), MSG_WAITALL);
+        } while (bytes < 0 && errno == EINTR);
+        if (bytes != sizeof(request)) break;
+
+        const unsigned int frames = linx_mic_frame_count(request);
+        if (frames == 0 || frames > LINX_MIC_MAX_FRAMES) break;
+
+        loopbackMixer().read(cursors, samples.data(), frames);
+        if (!linx::writePcm(fd, samples.data(), frames * 2)) break;
+    }
+
+    loopbackMixer().removeConsumer();
 }
 
 class AudioServer {
@@ -269,6 +456,11 @@ AudioServer& microphone() {
     return *server;
 }
 
+AudioServer& loopback() {
+    static auto* server = new AudioServer(captureLoopbackStream, "Loopback");
+    return *server;
+}
+
 jboolean startServer(AudioServer& server, JNIEnv* env, jstring path) {
     if (!path) return JNI_FALSE;
     const char* chars = env->GetStringUTFChars(path, nullptr);
@@ -300,6 +492,17 @@ Java_dev_linx_app_nativebridge_LinxAudioBridge_nativeStartMicServer(
 extern "C" JNIEXPORT void JNICALL
 Java_dev_linx_app_nativebridge_LinxAudioBridge_nativeStopMicServer(JNIEnv*, jclass) {
     microphone().stop();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_linx_app_nativebridge_LinxAudioBridge_nativeStartLoopbackServer(
+    JNIEnv* env, jclass, jstring path) {
+    return startServer(loopback(), env, path);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_linx_app_nativebridge_LinxAudioBridge_nativeStopLoopbackServer(JNIEnv*, jclass) {
+    loopback().stop();
 }
 
 

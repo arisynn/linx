@@ -34,6 +34,7 @@ typedef struct {
     int timer_fd;
     int started;
     int debug;
+    int is_loopback;
     uint64_t start_ns;
     uint64_t transferred_frames;
     char sock_path[256];
@@ -267,11 +268,11 @@ static snd_pcm_sframes_t linx_transfer_capture(
     const snd_pcm_channel_area_t* areas,
     snd_pcm_uframes_t offset,
     snd_pcm_uframes_t size) {
-    const unsigned int ch = ctx->io.channels ? ctx->io.channels : 1;
+    const unsigned int ch = ctx->io.channels ? ctx->io.channels : (ctx->is_loopback ? 2 : 1);
     const size_t out_frame_bytes = (size_t)ch * 2;
     uint8_t* dst = (uint8_t*)areas[0].addr + (areas[0].first / 8) + offset * out_frame_bytes;
 
-    int16_t mono_chunk[LINX_MIC_MAX_FRAMES];
+    int16_t scratch[LINX_MIC_MAX_FRAMES * 2];
     snd_pcm_uframes_t done = 0;
     while (done < size) {
         unsigned int n = (size - done > LINX_MIC_MAX_FRAMES)
@@ -280,13 +281,26 @@ static snd_pcm_sframes_t linx_transfer_capture(
         linx_mic_request(request, n);
         int err = transfer_bytes(ctx, request, sizeof(request), false);
         if (err < 0) return err;
-        uint8_t* target = ch == 1 ? dst + done * 2 : (uint8_t*)mono_chunk;
-        err = transfer_bytes(ctx, target, n * 2u, true);
-        if (err < 0) return err;
-        if (ch == 2) {
-            int16_t* stereo_out = (int16_t*)(dst + done * 4);
-            for (unsigned int i = 0; i < n; ++i) {
-                stereo_out[i * 2] = stereo_out[i * 2 + 1] = mono_chunk[i];
+        if (ctx->is_loopback) {
+            uint8_t* target = ch == 2 ? dst + done * 4 : (uint8_t*)scratch;
+            err = transfer_bytes(ctx, target, n * 4u, true);
+            if (err < 0) return err;
+            if (ch == 1) {
+                int16_t* mono_out = (int16_t*)(dst + done * 2);
+                for (unsigned int i = 0; i < n; ++i) {
+                    int32_t mix = (int32_t)scratch[i * 2] + (int32_t)scratch[i * 2 + 1];
+                    mono_out[i] = (int16_t)(mix / 2);
+                }
+            }
+        } else {
+            uint8_t* target = ch == 1 ? dst + done * 2 : (uint8_t*)scratch;
+            err = transfer_bytes(ctx, target, n * 2u, true);
+            if (err < 0) return err;
+            if (ch == 2) {
+                int16_t* stereo_out = (int16_t*)(dst + done * 4);
+                for (unsigned int i = 0; i < n; ++i) {
+                    stereo_out[i * 2] = stereo_out[i * 2 + 1] = scratch[i];
+                }
             }
         }
         done += n;
@@ -338,14 +352,30 @@ static const snd_pcm_ioplug_callback_t linx_audio_ops = {
 
 SND_PCM_PLUGIN_DEFINE_FUNC(linx) {
     (void)root;
-    (void)conf;
     if (stream != SND_PCM_STREAM_PLAYBACK && stream != SND_PCM_STREAM_CAPTURE) {
         return -EINVAL;
+    }
+
+    int is_loopback = 0;
+    if (conf) {
+        snd_config_iterator_t i, next;
+        snd_config_for_each(i, next, conf) {
+            snd_config_t* n = snd_config_iterator_entry(i);
+            const char* id = NULL;
+            if (snd_config_get_id(n, &id) < 0 || !id) continue;
+            if (strcmp(id, "mode") == 0) {
+                const char* val = NULL;
+                if (snd_config_get_string(n, &val) == 0 && val && strcmp(val, "loopback") == 0) {
+                    is_loopback = 1;
+                }
+            }
+        }
     }
 
     linx_pcm_t* ctx = (linx_pcm_t*)calloc(1, sizeof(linx_pcm_t));
     if (!ctx) return -ENOMEM;
     ctx->stream = stream;
+    ctx->is_loopback = (stream == SND_PCM_STREAM_CAPTURE) ? is_loopback : 0;
     ctx->fd = -1;
     ctx->timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     if (ctx->timer_fd < 0) {
@@ -355,7 +385,19 @@ SND_PCM_PLUGIN_DEFINE_FUNC(linx) {
     }
     ctx->debug = (getenv("LINX_AUDIO_DEBUG") != NULL);
 
-    if (stream == SND_PCM_STREAM_CAPTURE) {
+    if (stream == SND_PCM_STREAM_CAPTURE && ctx->is_loopback) {
+        const char* env_lb = getenv("LINX_LOOPBACK_SOCK");
+        if (env_lb && env_lb[0]) {
+            snprintf(ctx->sock_path, sizeof(ctx->sock_path), "%s", env_lb);
+        } else {
+            const char* linx_home = getenv("LINX_HOME");
+            if (linx_home && linx_home[0]) {
+                snprintf(ctx->sock_path, sizeof(ctx->sock_path), "%s/tmp/linx_loopback.sock", linx_home);
+            } else {
+                snprintf(ctx->sock_path, sizeof(ctx->sock_path), "/data/user/0/dev.linx.app/files/tmp/linx_loopback.sock");
+            }
+        }
+    } else if (stream == SND_PCM_STREAM_CAPTURE) {
         const char* env_mic = getenv("LINX_MIC_SOCK");
         if (env_mic && env_mic[0]) {
             snprintf(ctx->sock_path, sizeof(ctx->sock_path), "%s", env_mic);
@@ -382,7 +424,9 @@ SND_PCM_PLUGIN_DEFINE_FUNC(linx) {
     }
 
     ctx->io.version = SND_PCM_IOPLUG_VERSION;
-    ctx->io.name = (stream == SND_PCM_STREAM_CAPTURE) ? "Linx Android Microphone" : "Linx Android Speaker";
+    ctx->io.name = (stream == SND_PCM_STREAM_CAPTURE)
+                       ? (ctx->is_loopback ? "Linx System Audio Monitor" : "Linx Android Microphone")
+                       : "Linx Android Speaker";
     ctx->io.callback = &linx_audio_ops;
     ctx->io.private_data = ctx;
     ctx->io.poll_fd = ctx->timer_fd;

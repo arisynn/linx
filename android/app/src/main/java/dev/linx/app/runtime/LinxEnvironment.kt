@@ -202,6 +202,7 @@ class LinxEnvironment(private val appContext: Context) {
             export SHELL="${'$'}{BIN_DIR}/bash"
             export LINX_AUDIO_SOCK="${'$'}{FILES_DIR}/tmp/linx_audio.sock"
             export LINX_MIC_SOCK="${'$'}{FILES_DIR}/tmp/linx_mic.sock"
+            export LINX_LOOPBACK_SOCK="${'$'}{FILES_DIR}/tmp/linx_loopback.sock"
             export ALSA_CONFIG_PATH="/usr/share/alsa/alsa.conf"
             export ALSA_PLUGIN_DIR="/usr/lib/alsa-lib"
             export BROWSER="${'$'}{BIN_DIR}/linx-open"
@@ -581,6 +582,7 @@ class LinxEnvironment(private val appContext: Context) {
             "LINX_BIN=${privateBinDir.absolutePath}",
             "LINX_AUDIO_SOCK=${File(tmpDir, "linx_audio.sock").absolutePath}",
             "LINX_MIC_SOCK=${File(tmpDir, "linx_mic.sock").absolutePath}",
+            "LINX_LOOPBACK_SOCK=${File(tmpDir, "linx_loopback.sock").absolutePath}",
             "ALSA_CONFIG_PATH=/usr/share/alsa/alsa.conf",
             "ALSA_PLUGIN_DIR=/usr/lib/alsa-lib",
             "BROWSER=${File(privateBinDir, "linx-open").absolutePath}",

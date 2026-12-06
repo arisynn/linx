@@ -270,6 +270,26 @@ def main() -> int:
             '        description "Linx Android Microphone (AAudio)"\n'
             '    }\n'
             '}\n\n'
+            'pcm.linx_loopback_raw {\n'
+            '    type linx\n'
+            '    mode "loopback"\n'
+            '    hint {\n'
+            '        show off\n'
+            '    }\n'
+            '}\n\n'
+            'pcm.linx_monitor {\n'
+            '    type plug\n'
+            '    slave {\n'
+            '        pcm "linx_loopback_raw"\n'
+            '        format S16_LE\n'
+            '        channels 2\n'
+            '        rate 48000\n'
+            '    }\n'
+            '    hint {\n'
+            '        show on\n'
+            '        description "Monitor of Linx Audio (System Loopback)"\n'
+            '    }\n'
+            '}\n\n'
             'pcm.!default {\n'
             '    type asym\n'
             '    playback.pcm "linx_play"\n'
@@ -282,7 +302,7 @@ def main() -> int:
             encoding="utf-8",
         )
 
-        # Configure OpenAL Soft (used by Telegram Desktop for voice notes, calls & speaker) to route directly to ALSA
+        # Configure OpenAL Soft (used by Telegram Desktop for voice notes, calls, speaker & system-audio loopback)
         (patch_root / "etc/openal").mkdir(parents=True, exist_ok=True)
         (patch_root / "etc/openal/alsoft.conf").write_text(
             '[general]\n'
@@ -293,6 +313,7 @@ def main() -> int:
             '[alsa]\n'
             'device = default\n'
             'capture = default\n'
+            'custom-captures = Monitor of Linx Audio=linx_monitor\n'
             'mmap = false\n',
             encoding="utf-8",
         )
